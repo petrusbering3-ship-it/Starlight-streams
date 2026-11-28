@@ -66,6 +66,10 @@ async function startApp() {
     const hostId = Number.parseInt(hostIdStr)
     const appId = Number.parseInt(appIdStr)
 
+    // Starlight Streams: started from the home page's animation: show its page right away (before the
+    // speed test), so the screen never goes black in between
+    EARLY_LAUNCH = LaunchReveal.take(hostId)
+
     // event propagation on overlays
     const sidebarRoot = getSidebarRoot()
     if (sidebarRoot) {
@@ -393,7 +397,8 @@ class ViewerApp implements Component {
     private async startStream(settings: Settings) {
         // Started from the home page's animation: the home page stays with the black box until the
         // live picture is ready, then the box grows over it
-        this.launchReveal = LaunchReveal.take(this.hostId)
+        this.launchReveal = EARLY_LAUNCH ?? LaunchReveal.take(this.hostId)
+        EARLY_LAUNCH = null
 
         // Stream start animation: the picture fades in while the display number grows out of the card
         // (on the video elements: a filter on their container would move them, they're position: fixed)
@@ -607,17 +612,25 @@ class ViewerApp implements Component {
             this.freeze = null
             freeze?.fadeOut(this.getCurrentDisplay() != 1 ? 2000 : 700)
             // The start animation: the black box grows to show the live picture (of the right display)
+            // Display 1 is what the pc streams first: shown right away. Another display: only once the pc
+            // was told to switch to it (after unlocking) and had a moment to do it
             const launch = this.launchReveal
             this.launchReveal = null
-            if (launch) {
-                window.setTimeout(() => launch.reveal(), this.getCurrentDisplay() != 1 ? 1900 : 500)
+            const display = this.getCurrentDisplay()
+            if (launch && display == 1) {
+                window.setTimeout(() => launch.reveal(), 500)
             }
 
             // Unlock the pc first (once per page), then go back to the display that was streamed last time
             const firstConnection = !this.unlockTried
             this.unlockTried = true
             const unlocked = firstConnection ? this.autoUnlock(false) : Promise.resolve()
-            unlocked.finally(() => setTimeout(() => this.displaySwitcher.applySaved(this.stream.getInput()), 1500))
+            unlocked.finally(() => setTimeout(() => {
+                this.displaySwitcher.applySaved(this.stream.getInput())
+                if (launch && display != 1) {
+                    window.setTimeout(() => launch.reveal(), 1200)
+                }
+            }, 1500))
 
             this.startQualityMonitor()
 
@@ -1551,6 +1564,9 @@ function settingLabel(key: typeof RISKY_KEYS[number], settings: Settings): strin
         default: return key
     }
 }
+
+/// The home page's start animation, taken as soon as the page loads
+let EARLY_LAUNCH: LaunchReveal | null = null
 
 /// Starlight Streams: the last picture of the stream, kept on screen while the stream is replaced
 /// (quality change) or reconnects (blurred), so it never goes black.
