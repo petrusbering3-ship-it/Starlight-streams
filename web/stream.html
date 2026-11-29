@@ -33,6 +33,29 @@
 </head>
 
 <body class="sl stream">
+    <!-- Starlight Streams: started from the home page's animation: draw the saved home page (with its
+         styles) right away, so the screen never flashes black while the page loads -->
+    <script>
+        try {
+            var launch = JSON.parse(sessionStorage.getItem("starlight-launch") || "null")
+            if (launch && launch.css && launch.html && Date.now() - launch.at < 15000
+                && Math.abs(launch.viewport.width - window.innerWidth) <= 4 && Math.abs(launch.viewport.height - window.innerHeight) <= 4) {
+                var style = document.createElement("style")
+                style.id = "sl-early-launch-style"
+                style.textContent = launch.css
+                document.head.appendChild(style)
+                var backdrop = document.createElement("div")
+                backdrop.className = "sl-launch-backdrop"
+                backdrop.id = "sl-early-launch"
+                var page = document.createElement("div")
+                page.className = "sl-launch-page"
+                page.innerHTML = launch.html
+                page.style.transform = "translateY(" + (-launch.scrollY) + "px)"
+                backdrop.appendChild(page)
+                document.body.appendChild(backdrop)
+            }
+        } catch (e) { }
+    </script>
     <!-- Modal -->
     <div id="modal-overlay" class="sl-scrim" hidden>
         <!-- Modal Content -->

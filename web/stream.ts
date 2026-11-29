@@ -645,7 +645,8 @@ class ViewerApp implements Component {
             // Game mouse stays on between streams, the mouse is captured on the first click
             if (loadGameMousePreference() && !this.gameMouse) {
                 this.setGameMouse(true, false)
-                showNotification(I.stream.gameMouseClickToCapture, "info")
+                // (not over the start animation)
+                window.setTimeout(() => showNotification(I.stream.gameMouseClickToCapture, "info"), launch ? 4500 : 0)
             }
 
             this.armFullscreenOnNextInteraction()
@@ -843,6 +844,9 @@ class ViewerApp implements Component {
     }
     getCurrentDisplay(): number {
         return this.displaySwitcher.getCurrent()
+    }
+    getHostId(): number {
+        return this.hostId
     }
     switchDisplay(display: number, animate = true) {
         const from = this.getCurrentDisplay()
@@ -2018,14 +2022,22 @@ class ViewerSidebar implements Component, Sidebar, ScreenKeyboardListener {
     /// One button per display of the pc
     renderDisplayButtons() {
         this.displayButtonRow.replaceChildren()
-        this.displayButtons = []
-        for (let display = 1; display <= this.app.getDisplayCount(); display++) {
+        // In the order the monitors sit (Windows display settings), like the screen overview
+        const count = this.app.getDisplayCount()
+        const known = getCachedDisplays(this.app.getHostId())
+        const order = Array.from({ length: count }, (_, index) => index + 1)
+        if (known && known.length == count && known.some(display => display.x != 0 || display.y != 0)) {
+            const position = (index: number) => known.find(display => display.index == index)
+            order.sort((a, b) => (position(a)?.x ?? 0) - (position(b)?.x ?? 0) || (position(a)?.y ?? 0) - (position(b)?.y ?? 0))
+        }
+        this.displayButtons = new Array(count)
+        for (const display of order) {
             const cell = el("button", "sl-cell", `${display}`)
             cell.type = "button"
             cell.setAttribute("aria-label", getTranslations(getCurrentLanguage()).host.displayName(display))
             cell.addEventListener("click", () => this.app.switchDisplay(display))
             this.displayButtonRow.appendChild(cell)
-            this.displayButtons.push(cell)
+            this.displayButtons[display - 1] = cell
         }
         this.onDisplayChange(this.app.getCurrentDisplay())
     }

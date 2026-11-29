@@ -16,6 +16,8 @@ type Box = { left: number, top: number, right: number, bottom: number }
 type LaunchState = {
     hostId: number
     html: string
+    /// The page's styles, so the stream page can draw it before its own scripts load
+    css: string
     scrollY: number
     viewport: { width: number, height: number }
     /// The black box after the row slid right
@@ -74,6 +76,7 @@ export async function launchTransition(button: HTMLElement | null, row: HTMLElem
     const state: LaunchState = {
         hostId,
         html: copy.outerHTML,
+        css: Array.from(document.querySelectorAll("style")).map(style => style.textContent ?? "").join("\n"),
         scrollY: window.scrollY,
         viewport: { width: vw, height: vh },
         box,
@@ -92,6 +95,12 @@ export class LaunchReveal {
     private root = el("div", "sl-launch-backdrop")
 
     private constructor(private state: LaunchState) {
+        // Already drawn by the inline script in stream.html
+        const early = document.getElementById("sl-early-launch")
+        if (early) {
+            this.root = early as HTMLDivElement
+            return
+        }
         const page = el("div", "sl-launch-page")
         page.innerHTML = state.html
         page.style.transform = `translateY(${-state.scrollY}px)`
@@ -141,5 +150,6 @@ export class LaunchReveal {
     /// Gone without the animation (the stream failed: the error card shows on black)
     remove() {
         this.root.remove()
+        document.getElementById("sl-early-launch-style")?.remove()
     }
 }
