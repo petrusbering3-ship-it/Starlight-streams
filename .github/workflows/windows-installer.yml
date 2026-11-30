@@ -66,7 +66,7 @@ jobs:
       - name: Install Cross
         run: |
           cargo binstall --no-confirm --force cross
-          rustup target add aarch64-unknown-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
       - name: Build
         env:
@@ -75,6 +75,9 @@ jobs:
         run: |
           cargo build --release --target x86_64-pc-windows-gnu
           cross build --release --target aarch64-unknown-linux-gnu --bin web-server
+          # Linux gaming PCs: static (musl) builds run on every distro (Ubuntu, Debian, Kali, Arch, Fedora, ...)
+          cross build --release --target x86_64-unknown-linux-musl --bin starlight-power-agent
+          cross build --release --target aarch64-unknown-linux-musl --bin starlight-power-agent
           npm ci
           npm run build
 
@@ -99,6 +102,15 @@ jobs:
           cp installer/allinone/* out/Starlight-Streams-AllInOne/
 
           # Raspberry Pi (tar keeps the scripts executable)
+          # Linux gaming PC, one per processor type
+          bash -n installer/linux-pc/*.sh installer/pi/*.sh
+          for arch in x86_64 aarch64; do
+            mkdir -p out/Starlight-Streams-PC-Linux-$arch
+            cp target/$arch-unknown-linux-musl/release/starlight-power-agent out/Starlight-Streams-PC-Linux-$arch/
+            cp installer/linux-pc/* LICENSE out/Starlight-Streams-PC-Linux-$arch/
+            chmod +x out/Starlight-Streams-PC-Linux-$arch/starlight-power-agent out/Starlight-Streams-PC-Linux-$arch/*.sh
+          done
+
           mkdir -p out/Starlight-Streams-Pi
           cp target/aarch64-unknown-linux-gnu/release/web-server out/Starlight-Streams-Pi/
           cp -r dist out/Starlight-Streams-Pi/static
@@ -107,6 +119,8 @@ jobs:
 
           cd out
           tar -czf Starlight-Streams-Pi.tar.gz Starlight-Streams-Pi
+          tar -czf Starlight-Streams-PC-Linux-x86_64.tar.gz Starlight-Streams-PC-Linux-x86_64
+          tar -czf Starlight-Streams-PC-Linux-aarch64.tar.gz Starlight-Streams-PC-Linux-aarch64
           zip -r Starlight-Streams-Laptop.zip Starlight-Streams-Laptop
           zip -r Starlight-Streams-PC.zip Starlight-Streams-PC
           zip -r Starlight-Streams-AllInOne.zip Starlight-Streams-AllInOne
@@ -120,6 +134,8 @@ jobs:
             out/Starlight-Streams-PC.zip
             out/Starlight-Streams-AllInOne.zip
             out/Starlight-Streams-Pi.tar.gz
+            out/Starlight-Streams-PC-Linux-x86_64.tar.gz
+            out/Starlight-Streams-PC-Linux-aarch64.tar.gz
 
       # Every push to main publishes a new release, so the latest release always has the newest installers
       - name: Publish release
@@ -134,6 +150,8 @@ jobs:
             out/Starlight-Streams-PC.zip
             out/Starlight-Streams-AllInOne.zip
             out/Starlight-Streams-Pi.tar.gz
+            out/Starlight-Streams-PC-Linux-x86_64.tar.gz
+            out/Starlight-Streams-PC-Linux-aarch64.tar.gz
             installer/laptop/update.ps1
             installer/laptop/Update-Starlight.bat
         env:

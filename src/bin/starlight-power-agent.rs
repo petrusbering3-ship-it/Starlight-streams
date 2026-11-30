@@ -34,11 +34,18 @@ const STARLIGHT_VERSION: &str = match option_env!("STARLIGHT_VERSION") {
 };
 const DISPLAYS_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
 
+#[cfg(windows)]
 fn default_displays_file() -> PathBuf {
     let program_data = std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into());
     PathBuf::from(program_data)
         .join("Starlight")
         .join("displays.json")
+}
+
+/// Linux and others: next to the other system data
+#[cfg(not(windows))]
+fn default_displays_file() -> PathBuf {
+    PathBuf::from("/var/lib/starlight/displays.json")
 }
 
 /// Written next to displays.json by the copy running in the user's session
@@ -252,6 +259,11 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
             {
                 eprintln!("Failed to lock: {err}");
             }
+            // Linux: every desktop session (GNOME, KDE, ... through logind)
+            #[cfg(not(windows))]
+            if let Err(err) = Command::new("loginctl").arg("lock-sessions").status() {
+                eprintln!("Failed to lock: {err}");
+            }
             respond(&mut stream, "200 OK", "locked")
         }
         ("POST", "/update") => {
@@ -259,6 +271,18 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
             #[cfg(windows)]
             if let Err(err) = Command::new("schtasks")
                 .args(["/run", "/tn", "Starlight Power Agent Auto Update"])
+                .status()
+            {
+                eprintln!("Failed to start the update: {err}");
+            }
+            // Linux: the installer's update service (update.sh), it replaces this program
+            #[cfg(not(windows))]
+            if let Err(err) = Command::new("systemctl")
+                .args([
+                    "start",
+                    "--no-block",
+                    "starlight-power-agent-update.service",
+                ])
                 .status()
             {
                 eprintln!("Failed to start the update: {err}");
