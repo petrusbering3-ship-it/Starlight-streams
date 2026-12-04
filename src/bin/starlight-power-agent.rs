@@ -211,6 +211,12 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
         ensure_helper(displays_file);
 
         let index: u32 = index.parse().unwrap_or(0);
+        // Which display is wanted: only those are captured (one for the second screen window,
+        // all of them for the overview)
+        let _ = std::fs::write(
+            thumbnail_request_file(displays_file, index),
+            unix_now().to_string(),
+        );
         let file = thumbnail_file(displays_file, index);
         return match std::fs::read(&file) {
             Ok(jpeg) if is_fresh(&file, Duration::from_secs(10)) => {
@@ -519,8 +525,19 @@ fn write_displays_forever(path: &PathBuf) -> ! {
         // Screenshots only while somebody has the display overview open in a stream
         if thumbnails_requested(&thumbnails_request_file(path)) {
             let started = std::time::Instant::now();
-            for display in list_displays() {
-                if let Some(jpeg) = capture_display(&display) {
+            let displays = list_displays();
+            // Only the displays somebody asked for (an older agent only writes the general request:
+            // then all of them)
+            let wanted: Vec<bool> = displays
+                .iter()
+                .map(|display| thumbnails_requested(&thumbnail_request_file(path, display.index)))
+                .collect();
+            let any_wanted = wanted.iter().any(|wanted| *wanted);
+            for (display, wanted) in displays.iter().zip(wanted) {
+                if any_wanted && !wanted {
+                    continue;
+                }
+                if let Some(jpeg) = capture_display(display) {
                     let file = thumbnail_file(path, display.index);
                     let temporary = file.with_extension("tmp");
                     if std::fs::write(&temporary, jpeg).is_ok() {
@@ -675,6 +692,11 @@ fn single_helper_instance() -> bool {
 #[cfg(not(windows))]
 fn single_helper_instance() -> bool {
     true
+}
+
+/// Written when a screenshot of this display is asked for
+fn thumbnail_request_file(displays_file: &std::path::Path, index: u32) -> PathBuf {
+    displays_file.with_file_name(format!("thumbnail-request-{index}"))
 }
 
 fn thumbnail_file(displays_file: &std::path::Path, index: u32) -> PathBuf {

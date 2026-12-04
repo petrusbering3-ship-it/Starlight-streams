@@ -420,3 +420,4 @@ body.sl.stream{background:#000;overflow:hidden}
 .sl-pip-img{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:contain;background:#000}
 .sl-pip-empty{display:grid;place-items:center;aspect-ratio:16/9;padding:12px;text-align:center;font-size:12px;color:var(--sl-night-grey)}
 .sl-side-label-gap{margin-top:8px}
+.sl-conn.is-detour .sl-conn-row:first-of-type .v{color:#e0a100}

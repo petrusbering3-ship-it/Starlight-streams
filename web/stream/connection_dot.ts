@@ -17,7 +17,8 @@ export class ConnectionDot {
     private root = el("div", "sl-conn")
     private dot = el("button", "sl-conn-dot")
     private panel = el("div", "sl-conn-panel")
-    private rows: Record<"ping" | "fps" | "bitrate" | "loss", HTMLElement> = {
+    private rows: Record<"route" | "ping" | "fps" | "bitrate" | "loss", HTMLElement> = {
+        route: el("span", "v", "–"),
         ping: el("span", "v", "–"),
         fps: el("span", "v", "–"),
         bitrate: el("span", "v", "–"),
@@ -42,7 +43,7 @@ export class ConnectionDot {
         }
 
         this.panel.appendChild(this.title)
-        const labels: Record<keyof typeof this.rows, string> = { ping: i.ping, fps: "FPS", bitrate: i.bitrateShort, loss: i.packetLoss }
+        const labels: Record<keyof typeof this.rows, string> = { route: i.route, ping: i.ping, fps: "FPS", bitrate: i.bitrateShort, loss: i.packetLoss }
         for (const key of Object.keys(this.rows) as Array<keyof typeof this.rows>) {
             const row = el("div", "sl-conn-row")
             row.append(el("span", "k", labels[key]), this.rows[key])
@@ -74,6 +75,7 @@ export class ConnectionDot {
     }
 
     private async update() {
+        const i = getTranslations(getCurrentLanguage()).stream
         let stats: Record<string, StatValue> | null = null
         try {
             stats = await this.getStats()
@@ -106,6 +108,10 @@ export class ConnectionDot {
             this.lastReceived = received
         }
 
+        const route = typeof stats.route == "string" ? stats.route : null
+        this.rows.route.textContent = route == null ? "–" : route == "direct" ? i.routeDirect : i.routeDetour
+        this.rows.route.title = route != null && route != "direct" ? i.routeDetourHelp : ""
+        this.root.classList.toggle("is-detour", route != null && route != "direct")
         this.rows.ping.textContent = ping != null ? `${Math.round(ping)} ms` : "–"
         this.rows.fps.textContent = fps != null ? `${Math.round(fps)}` : "–"
         this.rows.bitrate.textContent = this.lastMbps != null ? `${this.lastMbps.toFixed(1)} Mbit/s` : "–"

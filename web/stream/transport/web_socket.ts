@@ -204,6 +204,8 @@ export class WebSocketTransport implements Transport {
         const out: Record<string, StatValue> = {}
 
         if (this.connectData) {
+            // Starlight Streams: the fallback over the web connection (TCP): the slow route
+            out.route = "websocket"
             out.codec = this.connectData.videoSetup.codec
             out.resolution = `Width: ${this.connectData.videoSetup.width}, Height: ${this.connectData.videoSetup.height}, Fps: ${this.connectData.videoSetup.fps}`
         }

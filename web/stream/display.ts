@@ -6,18 +6,30 @@ import { emptyKeyModifiers } from "./keyboard"
 // Sunshine switches the streamed display with the shortcut Ctrl+Alt+Shift+F1..F12.
 
 
+/// Pressed like a person would, with short pauses: the keyboard goes to the pc as "these keys are
+/// down now" snapshots, and a busy host (high bitrate, competitive mode) only looks at some of them.
+/// Pressed and released in the same millisecond, F1..F12 was never seen and nothing switched.
+/// Sent twice: switching to the same display again does nothing.
 function sendSwitchShortcut(input: StreamInput, display: number) {
     const fKey = StreamKeys.VK_F1 + (display - 1)
-    const all = { ...emptyKeyModifiers(), ctrl: true, alt: true, shift: true }
+    const none = emptyKeyModifiers()
+    const ctrl = { ...none, ctrl: true }
+    const ctrlAlt = { ...none, ctrl: true, alt: true }
+    const all = { ...none, ctrl: true, alt: true, shift: true }
 
-    input.sendKey(true, StreamKeys.VK_CONTROL, { ...emptyKeyModifiers(), ctrl: true })
-    input.sendKey(true, StreamKeys.VK_MENU, { ...emptyKeyModifiers(), ctrl: true, alt: true })
-    input.sendKey(true, StreamKeys.VK_SHIFT, all)
-    input.sendKey(true, fKey, all)
-    input.sendKey(false, fKey, all)
-    input.sendKey(false, StreamKeys.VK_SHIFT, { ...emptyKeyModifiers(), ctrl: true, alt: true })
-    input.sendKey(false, StreamKeys.VK_MENU, { ...emptyKeyModifiers(), ctrl: true })
-    input.sendKey(false, StreamKeys.VK_CONTROL, emptyKeyModifiers())
+    const steps: Array<() => void> = [
+        () => input.sendKey(true, StreamKeys.VK_CONTROL, ctrl),
+        () => input.sendKey(true, StreamKeys.VK_MENU, ctrlAlt),
+        () => input.sendKey(true, StreamKeys.VK_SHIFT, all),
+        () => input.sendKey(true, fKey, all),
+        () => input.sendKey(false, fKey, all),
+        () => input.sendKey(false, StreamKeys.VK_SHIFT, ctrlAlt),
+        () => input.sendKey(false, StreamKeys.VK_MENU, ctrl),
+        () => input.sendKey(false, StreamKeys.VK_CONTROL, none),
+    ]
+    const press = (startMs: number) => steps.forEach((step, index) => window.setTimeout(step, startMs + index * 40))
+    press(0)
+    press(700)
 }
 
 /// Number of display boxes shown when the displays of the pc aren't known yet

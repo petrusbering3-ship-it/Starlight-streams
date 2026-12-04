@@ -20,6 +20,32 @@ if [ -f /etc/systemd/system/starlight-exitnode.service ] || [ -f /etc/sysctl.d/9
     sysctl --system >/dev/null 2>&1 || true
 fi
 
+# Free speed, checked every run (cheap, changes nothing when already set):
+# - big network buffers: at high bitrates a single video frame is bigger than Linux' default
+#   (~200 KB), packets were dropped and the picture glitched
+# - no Wi-Fi power saving: it makes the Wi-Fi doze, which shows as lag spikes in the stream
+tune_network() {
+    local want="net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.netdev_max_backlog = 5000"
+    if [ "$(cat /etc/sysctl.d/90-starlight.conf 2>/dev/null)" != "$want" ]; then
+        echo "$want" > /etc/sysctl.d/90-starlight.conf
+        sysctl -p /etc/sysctl.d/90-starlight.conf >/dev/null 2>&1 || true
+    fi
+    if command -v iw >/dev/null && iw dev wlan0 get power_save 2>/dev/null | grep -q "on"; then
+        iw dev wlan0 set power_save off 2>/dev/null || true
+    fi
+    if command -v nmcli >/dev/null; then
+        local wifi
+        wifi="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | awk -F: '$2 == "wlan0" { print $1; exit }')"
+        if [ -n "$wifi" ] && ! nmcli -g 802-11-wireless.powersave connection show "$wifi" 2>/dev/null | grep -qE "^2|disable"; then
+            # also after restarts (applies the next time the Wi-Fi connects; iw above did it for now)
+            nmcli connection modify "$wifi" 802-11-wireless.powersave 2 >/dev/null 2>&1 || true
+        fi
+    fi
+}
+tune_network
+
 if [ "$1" = "--register" ]; then
     cat > /etc/systemd/system/starlight-streams-update.service <<UNIT
 [Unit]

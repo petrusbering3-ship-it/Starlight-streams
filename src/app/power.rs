@@ -127,6 +127,48 @@ pub(super) async fn wait_for_previous_session(app: &AppRef, host_id: HostId) {
     }
 }
 
+/// Streams running on this server (any host), for the cpu speed below
+static STREAMS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Linux (the Raspberry Pi): the cpu runs at full speed while something streams. Otherwise it only
+/// speeds up when it's busy, and the video arrives in bursts that hit exactly that delay. Back to
+/// the governor it had when the last stream ends. Needs root (the Pi's service is); else nothing.
+fn cpu_full_speed(on: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        static SAVED: Mutex<Option<String>> = Mutex::new(None);
+
+        let Ok(policies) = std::fs::read_dir("/sys/devices/system/cpu/cpufreq") else {
+            return;
+        };
+        let Ok(mut saved) = SAVED.lock() else {
+            return;
+        };
+        for policy in policies.flatten() {
+            let file = policy.path().join("scaling_governor");
+            if !file.exists() {
+                continue;
+            }
+            if on {
+                if saved.is_none()
+                    && let Ok(current) = std::fs::read_to_string(&file)
+                    && current.trim() != "performance"
+                {
+                    *saved = Some(current.trim().to_string());
+                }
+                let _ = std::fs::write(&file, "performance");
+            } else if let Some(previous) = saved.as_deref() {
+                let _ = std::fs::write(&file, previous);
+            }
+        }
+        if !on {
+            *saved = None;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = on;
+}
+
 /// Wait before locking, so a stream that restarts (e.g. auto quality) doesn't lock the pc
 const RELOCK_DELAY: Duration = Duration::from_secs(10);
 
@@ -155,12 +197,19 @@ impl StreamActivityGuard {
         drop(hosts);
         drop(inner);
 
+        STREAMS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        cpu_full_speed(true);
+
         Ok(Self { app, host_id })
     }
 }
 
 impl Drop for StreamActivityGuard {
     fn drop(&mut self) {
+        if STREAMS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            cpu_full_speed(false);
+        }
+
         let Ok(inner) = self.app.access() else {
             return;
         };

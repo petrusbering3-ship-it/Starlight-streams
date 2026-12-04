@@ -17,6 +17,10 @@ export const en = {
         guestLinkFailed: "Couldn't create the guest link.",
     },
     stream: {
+        route: "Route",
+        routeDirect: "Direct",
+        routeDetour: "Detour (slower)",
+        routeDetourHelp: "Your network blocks the direct route, so the stream takes a slower detour. Install the free Tailscale app on this device, or open a UDP port on your router, to get the direct route.",
         secondScreen: "Second screen",
         secondScreenHint: "A small window in the corner, updated every second",
         pipSize: "Bigger",

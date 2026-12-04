@@ -382,6 +382,9 @@ class ViewerApp implements Component {
         })
 
         document.addEventListener("pointerlockchange", this.onPointerLockChange.bind(this))
+        if (this.rawMouse) {
+            document.addEventListener("pointerrawupdate", this.onRawMouseMove.bind(this))
+        }
         document.addEventListener("fullscreenchange", this.onFullscreenChange.bind(this))
 
         window.addEventListener("gamepadconnected", this.onGamepadConnect.bind(this))
@@ -649,7 +652,7 @@ class ViewerApp implements Component {
             unlocked.finally(() => setTimeout(() => {
                 this.displaySwitcher.applySaved(this.stream.getInput())
                 if (launch && display != 1) {
-                    window.setTimeout(() => launch.reveal(), 1200)
+                    window.setTimeout(() => launch.reveal(), 1700)
                 }
             }, 1500))
 
@@ -1230,7 +1233,23 @@ class ViewerApp implements Component {
 
         event.stopPropagation()
     }
+    /// Starlight Streams: with the mouse captured, Chrome's raw mouse events come at the mouse's own
+    /// rate (often 1000 a second) instead of once per screen refresh: smoother aiming, less delay
+    private rawMouse = "onpointerrawupdate" in window
+    private onRawMouseMove(event: Event) {
+        if (!document.pointerLockElement || this.pendingAutoFullscreenMouseGesture) {
+            return
+        }
+        this.stream.getInput().onMouseMove(event as MouseEvent, this.getStreamRect())
+    }
+
     onMouseMove(event: MouseEvent) {
+        // captured: the raw events above move the mouse (this one would count twice)
+        if (this.rawMouse && document.pointerLockElement && event.type == "mousemove") {
+            event.preventDefault()
+            event.stopPropagation()
+            return
+        }
         if (this.pendingAutoFullscreenMouseGesture) {
             event.preventDefault()
             event.stopPropagation()

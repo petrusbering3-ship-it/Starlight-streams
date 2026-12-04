@@ -372,6 +372,16 @@ export class WebRTCTransport implements Transport {
 
         const stats = await this.peer.getStats()
 
+        // Starlight Streams: the route of the connection in use: through a relay (slower) or direct
+        for (const [_key, value] of stats) {
+            if (value.type == "candidate-pair" && value.nominated && value.state == "succeeded") {
+                const local = stats.get(value.localCandidateId)
+                const remote = stats.get(value.remoteCandidateId)
+                out.route = local?.candidateType == "relay" || remote?.candidateType == "relay" ? "relay" : "direct"
+                break
+            }
+        }
+
         for (const [_key, value] of stats) {
             // Starlight Streams: round trip of the connection in use (for the connection dot)
             if (value.type == "candidate-pair" && value.nominated && value.state == "succeeded"
@@ -579,6 +589,7 @@ class WebRtcControlStream implements IControlStream {
                     referenceWidth: input.inner.referenceWidth,
                     referenceHeight: input.inner.referenceHeight,
                 }
+                this.schedulePointerFlush()
                 break
             case ClientInputEvent_Tags.MouseMoveRelative:
                 if ("moveX" in this.mouseState) {
@@ -590,12 +601,15 @@ class WebRtcControlStream implements IControlStream {
                         moveY: input.inner.deltaY
                     }
                 }
+                this.schedulePointerFlush()
                 break
             case ClientInputEvent_Tags.MouseScrollVertical:
                 this.mouseScrollY += input.inner.scrollY
+                this.schedulePointerFlush()
                 break
             case ClientInputEvent_Tags.MouseScrollHorizontal:
                 this.mouseScrollX += input.inner.scrollX
+                this.schedulePointerFlush()
                 break
             case ClientInputEvent_Tags.MouseButton:
                 let keyCode = null
@@ -752,6 +766,38 @@ class WebRtcControlStream implements IControlStream {
         }
     }
 
+    // Starlight Streams: mouse moves go out right away (at most every 2 ms), not once per screen
+    // refresh: on a 60 Hz screen that waited up to 16.7 ms, and aiming only moved 60 times a second
+    private static readonly POINTER_FLUSH_MS = 2
+    private lastPointerFlush = 0
+    private pointerFlushScheduled = false
+    private pointerFlushChannel: MessageChannel | null = null
+    private schedulePointerFlush() {
+        if (this.pointerFlushScheduled) {
+            return
+        }
+        this.pointerFlushScheduled = true
+        const wait = this.lastPointerFlush + WebRtcControlStream.POINTER_FLUSH_MS - performance.now()
+        if (wait > 0) {
+            setTimeout(() => this.flushPointer(), wait)
+        } else {
+            // a message on a channel runs as soon as the current event is done (no 4 ms timer clamp)
+            if (!this.pointerFlushChannel) {
+                this.pointerFlushChannel = new MessageChannel()
+                this.pointerFlushChannel.port1.onmessage = () => this.flushPointer()
+            }
+            this.pointerFlushChannel.port2.postMessage(null)
+        }
+    }
+    private flushPointer() {
+        this.pointerFlushScheduled = false
+        if (this.channel?.readyState == "closed") {
+            return
+        }
+        this.lastPointerFlush = performance.now()
+        this.sendPointer()
+    }
+
     private boundSendBatchedInputs = this.sendBatchedInputs.bind(this)
     private sendBatchedInputs() {
         if (this.channel?.readyState == "closed") {
@@ -759,6 +805,11 @@ class WebRtcControlStream implements IControlStream {
         }
         globalObject().requestAnimationFrame(this.boundSendBatchedInputs)
 
+        this.sendPointer()
+        this.sendBatchedRest()
+    }
+
+    private sendPointer() {
         // -- Send mouse
         if ("x" in this.mouseState) {
             this.trySendOn(this.mouseAbsolute, new ControlPacket.MouseMoveAbsolute({
@@ -786,6 +837,10 @@ class WebRtcControlStream implements IControlStream {
         }
 
         // -- Send Mouse Scroll
+        this.sendScroll()
+    }
+
+    private sendScroll() {
         if (this.mouseScrollX != 0) {
             this.trySendOn(this.mouseAbsolute, new ControlPacket.MouseHorizontalScroll({
                 scrollAmount: this.mouseScrollX
@@ -800,7 +855,10 @@ class WebRtcControlStream implements IControlStream {
             }))
             this.mouseScrollY = 0
         }
+    }
 
+    /// Once per frame: the key states again (lost ones are repaired this way)
+    private sendBatchedRest() {
         this.sendKeysCompact()
     }
 
