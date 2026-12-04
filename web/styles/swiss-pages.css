@@ -356,11 +356,11 @@ body.sl.stream{background:#000;overflow:hidden}
 .sl-context-menu>*:nth-child(2){animation-delay:20ms}.sl-context-menu>*:nth-child(3){animation-delay:40ms}
 .sl-context-menu>*:nth-child(4){animation-delay:60ms}.sl-context-menu>*:nth-child(5){animation-delay:80ms}
 .sl-context-menu>*:nth-child(6){animation-delay:100ms}.sl-context-menu>*:nth-child(n+7){animation-delay:120ms}
-.sl-index-rows>*,.sl-pc-rows>*,.sl-games-grid>*{animation:sl-pop .4s var(--sl-ease) both}
-.sl-index-rows>*:nth-child(2),.sl-pc-rows>*:nth-child(2),.sl-games-grid>*:nth-child(2){animation-delay:40ms}
-.sl-index-rows>*:nth-child(3),.sl-pc-rows>*:nth-child(3),.sl-games-grid>*:nth-child(3){animation-delay:80ms}
-.sl-index-rows>*:nth-child(4),.sl-pc-rows>*:nth-child(4),.sl-games-grid>*:nth-child(4){animation-delay:120ms}
-.sl-index-rows>*:nth-child(n+5),.sl-pc-rows>*:nth-child(n+5),.sl-games-grid>*:nth-child(n+5){animation-delay:160ms}
+.sl-entering .sl-index-rows>*,.sl-entering .sl-pc-rows>*,.sl-entering .sl-games-grid>*{animation:sl-pop .4s var(--sl-ease) both}
+.sl-entering .sl-index-rows>*:nth-child(2),.sl-entering .sl-pc-rows>*:nth-child(2),.sl-entering .sl-games-grid>*:nth-child(2){animation-delay:40ms}
+.sl-entering .sl-index-rows>*:nth-child(3),.sl-entering .sl-pc-rows>*:nth-child(3),.sl-entering .sl-games-grid>*:nth-child(3){animation-delay:80ms}
+.sl-entering .sl-index-rows>*:nth-child(4),.sl-entering .sl-pc-rows>*:nth-child(4),.sl-entering .sl-games-grid>*:nth-child(4){animation-delay:120ms}
+.sl-entering .sl-index-rows>*:nth-child(n+5),.sl-entering .sl-pc-rows>*:nth-child(n+5),.sl-entering .sl-games-grid>*:nth-child(n+5){animation-delay:160ms}
 .sl-display-row .sl-num{display:inline-block;transition:transform var(--sl-base) var(--sl-ease),color var(--sl-base) var(--sl-ease)}
 .sl-display-row:hover .sl-num{transform:translateX(6px)}
 .sl-index-row .sl-mono{transition:color var(--sl-base) var(--sl-ease)}
@@ -374,7 +374,7 @@ body.sl.stream{background:#000;overflow:hidden}
 @keyframes sl-panel-in{from{transform:translateX(40px);opacity:0}}
 
 @media (prefers-reduced-motion:reduce){
-  .sl-index-rows>*,.sl-pc-rows>*,.sl-games-grid>*,.sl-context-menu>*,.sl-panel,.sl-video-enter,.sl-pc.is-just-ready .sl-num{animation:none!important}
+  .sl-entering .sl-index-rows>*,.sl-entering .sl-pc-rows>*,.sl-entering .sl-games-grid>*,.sl-context-menu>*,.sl-panel,.sl-video-enter,.sl-pc.is-just-ready .sl-num{animation:none!important}
   .sl-index-row.is-starting::after,.sl-pc-progress i::after{animation:none}
   .sl-slide-snap{transition:none}
 }
@@ -392,3 +392,31 @@ body.sl.stream{background:#000;overflow:hidden}
 .sl-btn.is-launching{color:transparent!important}
 .sl-btn.is-launching{position:relative}
 .sl-launch-spinner{position:absolute;left:50%;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;border:2px solid rgba(18,18,18,.25);border-top-color:var(--sl-ink);animation:sl-spin .7s linear infinite!important}
+
+/* Competitive: a full row under the four presets */
+.sl-preset--competitive{grid-column:1/-1;border-left:0!important;border-top:1px solid var(--sl-ink);flex-direction:row;align-items:center;justify-content:space-between;padding:14px 16px}
+/* sidebar rows with a switch (competitive, microphone), like the game mouse row */
+.sl-side-switch-row{min-height:60px}
+.sl-side-switch-row .sl-switch{margin-left:auto;pointer-events:none}
+/* microphone state, next to the connection dot */
+.sl-mic{position:fixed;top:12px;right:40px;z-index:30;width:22px;height:22px;display:grid;place-items:center;color:#fff;opacity:.75;pointer-events:none;filter:drop-shadow(0 0 2px rgba(0,0,0,.8))}
+.sl-mic .sl-ico{width:15px;height:15px}
+.sl-mic[data-state="waiting"]{opacity:.45}
+.sl-mic[data-state="muted"]{color:var(--sl-red);opacity:1}
+
+/* ---------- second screen: another display in a corner of the stream ---------- */
+.sl-pip{position:fixed;z-index:25;background:var(--sl-night);border:1px solid #2a2a28;box-shadow:var(--sl-shadow-float);display:flex;flex-direction:column;transition:width var(--sl-base) var(--sl-ease)}
+.sl-pip[data-corner="top-left"]{top:16px;left:16px}
+.sl-pip[data-corner="top-right"]{top:44px;right:16px}
+.sl-pip[data-corner="bottom-left"]{bottom:16px;left:16px}
+.sl-pip[data-corner="bottom-right"]{bottom:16px;right:16px}
+.sl-pip.is-dragging{transition:none;opacity:.85}
+.sl-pip-head{position:absolute;left:0;right:0;top:0;z-index:1;display:flex;align-items:center;gap:4px;height:28px;padding:0 4px 0 10px;background:linear-gradient(rgba(14,14,13,.9),rgba(14,14,13,0));cursor:grab;opacity:0;transition:opacity var(--sl-fast) var(--sl-ease);touch-action:none}
+.sl-pip:hover .sl-pip-head,.sl-pip.is-dragging .sl-pip-head{opacity:1}
+.sl-pip-head .sl-label{margin-right:auto;color:var(--sl-night-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sl-pip-btn{width:24px;height:24px;display:grid;place-items:center;padding:0;border:0;background:none;color:var(--sl-night-text);cursor:pointer}
+.sl-pip-btn:hover{background:rgba(255,255,255,.12)}
+.sl-pip-btn .sl-ico{width:13px;height:13px}
+.sl-pip-img{display:block;width:100%;height:auto;aspect-ratio:16/9;object-fit:contain;background:#000}
+.sl-pip-empty{display:grid;place-items:center;aspect-ratio:16/9;padding:12px;text-align:center;font-size:12px;color:var(--sl-night-grey)}
+.sl-side-label-gap{margin-top:8px}

@@ -15,8 +15,8 @@ export class MicrophonePipe implements Pipe {
         return {
             environmentSupported: "navigator" in globalObject() &&
                 "mediaDevices" in navigator &&
-                "getUserMedia" in navigator.mediaDevices &&
-                typeof navigator.mediaDevices.getDisplayMedia == "function"
+                // (only the microphone is needed: getDisplayMedia, screen sharing, is missing on phones)
+                typeof navigator.mediaDevices.getUserMedia == "function"
         }
     }
 
@@ -39,6 +39,18 @@ export class MicrophonePipe implements Pipe {
     }
 
     private triedToAquire = false
+    /// Starlight Streams: muted from the sidebar or the hotkey (the track stays, nothing is sent)
+    private muted = false
+
+    setMuted(muted: boolean) {
+        this.muted = muted
+        if (this.microphoneTrack) {
+            this.microphoneTrack.enabled = !muted
+        }
+    }
+    isLive(): boolean {
+        return this.microphoneTrack != null && this.microphoneTrack.readyState == "live" && !this.muted
+    }
 
     private async tryRequestMicrophone() {
         if (this.microphoneTrack || this.triedToAquire) {
@@ -58,6 +70,7 @@ export class MicrophonePipe implements Pipe {
         }
 
         this.microphoneTrack = microphone.getAudioTracks()[0]
+        this.microphoneTrack.enabled = !this.muted
         this.base.setTrack(this.microphoneTrack)
     }
 

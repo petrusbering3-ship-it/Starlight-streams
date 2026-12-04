@@ -12,6 +12,8 @@ export type Settings = {
     hideSidebarButton: boolean,
     // Starlight Streams: measure the connection before each stream and pick resolution, fps and bitrate
     autoQuality: boolean
+    /// Starlight Streams: competitive mode, max performance (see competitiveSettings)
+    competitive: boolean
     bitrate: number
     videoSize: "720p" | "1080p" | "1440p" | "4k" | "native" | "custom"
     videoSizeCustom: {
@@ -108,11 +110,40 @@ export function setLocalStreamSettings(settings?: Settings) {
 // Starlight Streams: one click performance presets
 // The fixed presets turn auto quality off, so the chosen quality is used
 const PERFORMANCE_PRESETS: Array<{ name: "auto" | "weakNetwork" | "balanced" | "bestQuality", settings: Partial<Settings> }> = [
-    { name: "auto", settings: { autoQuality: true } },
-    { name: "weakNetwork", settings: { autoQuality: false, videoSize: "720p", fps: 60, bitrate: 6000, videoCodec: "h264" } },
-    { name: "balanced", settings: { autoQuality: false, videoSize: "1080p", fps: 60, bitrate: 20000, videoCodec: "h264" } },
-    { name: "bestQuality", settings: { autoQuality: false, videoSize: "native", fps: 60, bitrate: 40000, videoCodec: "auto" } },
+    { name: "auto", settings: { autoQuality: true, competitive: false } },
+    { name: "weakNetwork", settings: { autoQuality: false, competitive: false, videoSize: "720p", fps: 60, bitrate: 6000, videoCodec: "h264" } },
+    { name: "balanced", settings: { autoQuality: false, competitive: false, videoSize: "1080p", fps: 60, bitrate: 20000, videoCodec: "h264" } },
+    { name: "bestQuality", settings: { autoQuality: false, competitive: false, videoSize: "native", fps: 60, bitrate: 40000, videoCodec: "auto" } },
 ]
+
+/// The most a stream may use (Moonlight / Sunshine's limit)
+export const MAX_BITRATE_KBPS = 150_000
+
+/// Common refresh rates: the fps for competitive mode is the screen's, snapped to one of these
+const REFRESH_RATES = [60, 75, 90, 100, 120, 144, 165, 170, 180, 200, 240]
+
+/// Starlight Streams: competitive mode = max performance. The screen's own resolution and refresh
+/// rate, the best codec this device plays, nothing that adds lag (sharpening, HDR, vsync), and the
+/// most data allowed. The stream page lowers the bitrate to what the connection carries.
+export function competitiveSettings(caps: DeviceCaps | null, permissions: StreamPermissions): Partial<Settings> {
+    const refresh = caps?.refreshRate ?? 0
+    const fps = refresh >= 55
+        ? REFRESH_RATES.reduce((best, rate) => Math.abs(rate - refresh) < Math.abs(best - refresh) ? rate : best, 60)
+        : 60
+    const codec: StreamCodec = caps?.h265 && permissions.allow_codec_h265 ? "h265"
+        : permissions.allow_codec_h264 ? "h264" : "auto"
+    return {
+        competitive: true,
+        autoQuality: false,
+        videoSize: "native",
+        fps,
+        bitrate: Math.min(permissions.maximum_bitrate_kbps ?? MAX_BITRATE_KBPS, MAX_BITRATE_KBPS),
+        videoCodec: codec,
+        sharpening: "off",
+        hdr: false,
+        canvasVsync: false,
+    }
+}
 
 export type StreamSettingsChangeListener = (event: ComponentEvent<StreamSettingsComponent>) => void
 
@@ -186,7 +217,7 @@ export class StreamSettingsComponent implements Component {
         const quick = el("div", "sl-settings-quick")
         quick.append(el("span", "sl-label", i.quickSetup), el("span", "sl-ink2 sl-settings-quick-help", i.quickSetupHelp))
         const presets = el("div", "sl-presets")
-        const presetDetails: Record<string, string> = { auto: i.recommended, weakNetwork: "720p", balanced: "1080p", bestQuality: i.native }
+        const presetDetails: Record<string, string> = { auto: i.recommended, weakNetwork: "720p", balanced: "1080p", bestQuality: i.native, competitive: i.maxPerformance }
         for (const preset of PERFORMANCE_PRESETS) {
             const tile = el("button", "sl-preset")
             tile.type = "button"
@@ -201,12 +232,29 @@ export class StreamSettingsComponent implements Component {
             })
             presets.appendChild(tile)
         }
+        // Competitive: depends on this device (refresh rate, codecs), so it's worked out when chosen
+        const competitiveTile = el("button", "sl-preset sl-preset--competitive")
+        competitiveTile.type = "button"
+        competitiveTile.append(el("span", "sl-label", presetDetails.competitive), el("span", "t", i.presets.competitive))
+        competitiveTile.addEventListener("click", async () => {
+            const caps = await getDeviceCaps().catch(() => null)
+            Object.assign(this.state, competitiveSettings(caps, this.permissions))
+            this.changed()
+        })
+        this.refreshers.push(() => competitiveTile.setAttribute("aria-pressed", this.state.competitive ? "true" : "false"))
+        presets.appendChild(competitiveTile)
         quick.appendChild(presets)
         this.divElement.appendChild(quick)
 
         // -- Video
         const video = this.section(i.video, true)
-        this.switchRow(video, i.autoQualityTitle, i.autoQualityHelp, () => this.state.autoQuality, value => this.state.autoQuality = value)
+        this.switchRow(video, i.autoQualityTitle, i.autoQualityHelp, () => this.state.autoQuality, value => {
+            this.state.autoQuality = value
+            // auto quality picks size, fps and bitrate itself: that's not competitive mode any more
+            if (value) {
+                this.state.competitive = false
+            }
+        })
 
         const sizes = this.stackRow(video, i.videoSize)
         this.cells(sizes, [
@@ -233,7 +281,7 @@ export class StreamSettingsComponent implements Component {
             caps => `${fpsOptions.filter(fps => !tooFast(fps, caps)).pop() ?? 60}`)
 
         const bitrateRow = this.stackRow(video, i.bitrateTitle, i.bitrateHelp)
-        const maxBitrate = this.permissions.maximum_bitrate_kbps ?? 100000
+        const maxBitrate = this.permissions.maximum_bitrate_kbps ?? MAX_BITRATE_KBPS
         bitrateRow.appendChild(this.rangeWithNumber(1000, maxBitrate, 500, () => this.state.bitrate, value => this.state.bitrate = value, "Kbps", i.bitrate))
 
         const codecRow = this.stackRow(video, i.videoCodec)

@@ -6,7 +6,7 @@ import { SelectComponent } from "./component/input"
 import { FormModal } from "./component/modal/form"
 import { getModalBackground, Modal, showMessage, showModal } from "./component/modal/index"
 import { showNotification } from "./component/notification"
-import { getLocalStreamSettings, setLocalStreamSettings, Settings, TransportType } from "./component/settings_menu"
+import { competitiveSettings, getLocalStreamSettings, MAX_BITRATE_KBPS, setLocalStreamSettings, Settings, TransportType } from "./component/settings_menu"
 import { getSidebarRoot, setSidebar, setSidebarExtended, setSidebarStyle, Sidebar } from "./component/sidebar/index"
 import { adoptRoleDefaultLanguage, getCurrentLanguage, getTranslations, Language, normalizeLanguage } from "./i18n"
 import { requestKeyboardLock } from "./iframe"
@@ -18,8 +18,10 @@ import { emptyKeyModifiers } from "./stream/keyboard"
 import { DisplaySwitcher, getCachedDisplays, getDisplayCount, setCachedDisplays, setLastStream } from "./stream/display"
 import { DisplayOverview } from "./stream/display_overview"
 import { getUnlockPin, needsUnlock, setUnlockPin, unlockPc } from "./stream/auto_unlock"
-import { measureAutoQuality } from "./stream/auto_quality"
+import { cachedMbps, measureAutoQuality } from "./stream/auto_quality"
+import { getDeviceCaps } from "./stream/device_caps"
 import { ConnectionDot } from "./stream/connection_dot"
+import { SecondScreen } from "./stream/second_screen"
 import { LaunchReveal } from "./component/launch_transition"
 import { VideoEnhancer } from "./stream/video/enhancer"
 import { QualityLevel, QualityMonitor, stepDown, stepUp } from "./stream/quality_monitor"
@@ -117,6 +119,16 @@ async function startApp() {
         if (auto) {
             options = { ...options, ...auto.settings }
             console.info(I.stream.autoQualityResult(auto.settings.videoSize ?? "", auto.settings.fps ?? 0, auto.settings.bitrate ?? 0, auto.mbps))
+        }
+    }
+    // Competitive mode: as much data as the connection carries (85 % of the measured speed, at most
+    // what's allowed), so the stream never chokes on a too high bitrate
+    if (effectiveSettings.competitive && !effectiveSettings.autoQuality) {
+        const auto = await measureAutoQuality(api)
+        if (auto && auto.mbps > 0) {
+            const allowed = Math.min(bootstrapRole.role.permissions.maximum_bitrate_kbps ?? MAX_BITRATE_KBPS, MAX_BITRATE_KBPS)
+            options = { ...options, bitrate: Math.max(5000, Math.min(allowed, Math.round(auto.mbps * 1000 * 0.85))) }
+            console.info(`Competitive: ${options.bitrate} kbps (connection ${auto.mbps.toFixed(0)} Mbit/s)`)
         }
     }
     CONNECT_CARD.setStep(effectiveSettings.autoQuality ? 1 : 1)
@@ -249,6 +261,7 @@ class ViewerApp implements Component {
         this.api = api
         this.hostId = hostId
         this.displaySwitcher = new DisplaySwitcher(hostId)
+        this.secondScreen = new SecondScreen(api, hostId)
         this.displayOverview = new DisplayOverview(api, hostId, () => this.getCurrentDisplay(), (display, name) => {
             // The overview has its own zoom animation
             this.switchDisplay(display, false)
@@ -340,6 +353,9 @@ class ViewerApp implements Component {
         this.permissions = bootstrapRole.permissions
         this.bootstrapDefaults = bootstrapRole.default_settings
         this.streamSettings = settings
+        // The sidebar was built before the settings were known
+        this.sidebar.onMicrophoneChange(this.isMicrophoneOn())
+        this.sidebar.onCompetitiveChange(this.isCompetitive())
 
         // Picture sharpening; HDR would lose its colors in the 8 bit canvas
         this.enhancer = new VideoEnhancer(settings.hdr ? "off" : settings.sharpening ?? "off")
@@ -602,6 +618,11 @@ class ViewerApp implements Component {
 
             this.connectionDot.reset()
             this.connectionDot.mount(document.body)
+            // A new stream: the microphone starts unmuted (as set)
+            this.micPipe()?.setMuted(this.micMuted)
+            this.micIndicator.mount(document.body)
+            this.updateMicIndicator()
+            this.secondScreen.mount(document.body)
 
             // Connected (again): the frozen picture goes once the new one is there
             this.everConnected = true
@@ -714,6 +735,10 @@ class ViewerApp implements Component {
         const micListener = this.stream.getMicrophoneListener()
         if (micListener && "onUserInteraction" in micListener && typeof micListener.onUserInteraction == "function") {
             micListener.onUserInteraction()
+            // The browser asks for the microphone now: show it as live once it's there
+            if (this.isMicrophoneOn() && !this.micMuted && !this.micPipe()?.isLive()) {
+                window.setTimeout(() => this.updateMicIndicator(), 800)
+            }
         }
     }
 
@@ -847,6 +872,106 @@ class ViewerApp implements Component {
     }
     getHostId(): number {
         return this.hostId
+    }
+
+    // -- Starlight Streams: always-on microphone. Sent all the time while on; the game's own
+    // push-to-talk decides when the others hear it. Ctrl+Shift+X mutes it for a moment.
+    private micMuted = false
+    private micIndicator = new MicIndicator()
+    /// Another display as a small window in a corner
+    private secondScreen: SecondScreen
+
+    getSecondScreen(): SecondScreen {
+        return this.secondScreen
+    }
+
+    isMicrophoneOn(): boolean {
+        // (the sidebar asks before the stream settings exist)
+        return !!this.streamSettings?.microphone
+    }
+    private micPipe(): { setMuted(muted: boolean): void, isLive(): boolean } | null {
+        const listener = this.stream.getMicrophoneListener() as any
+        return listener && typeof listener.setMuted == "function" ? listener : null
+    }
+    async setMicrophone(on: boolean) {
+        if (this.restartingStream) {
+            return
+        }
+        this.micMuted = false
+        setLocalStreamSettings({ ...getLocalStreamSettings(this.bootstrapDefaults), microphone: on })
+        const wasNegotiated = this.micPipe() != null
+        this.streamSettings = { ...this.streamSettings, microphone: on }
+        this.sidebar.onMicrophoneChange(on)
+        if (on && !wasNegotiated) {
+            // The microphone is set up when a stream starts: start this one again, with it
+            showNotification(I.stream.micStarting, "info")
+            await this.replaceStream(I.stream.micStarting, false)
+        } else {
+            this.micPipe()?.setMuted(!on)
+            // Asks the browser for the microphone right away (it needs a click: this is one)
+            this.onUserInteraction()
+        }
+        this.updateMicIndicator()
+    }
+    toggleMicMuted() {
+        if (!this.isMicrophoneOn()) {
+            return
+        }
+        this.micMuted = !this.micMuted
+        this.micPipe()?.setMuted(this.micMuted)
+        showNotification(this.micMuted ? I.stream.micMuted : I.stream.micLive, this.micMuted ? "warn" : "info")
+        this.updateMicIndicator()
+    }
+    updateMicIndicator() {
+        if (!this.isMicrophoneOn()) {
+            this.micIndicator.set("off")
+        } else if (this.micMuted) {
+            this.micIndicator.set("muted")
+        } else {
+            const pipe = this.micPipe()
+            // No microphone pipe after connecting: the pc (Sunshine) doesn't take one (a message said so)
+            this.micIndicator.set(pipe?.isLive() ? "live" : pipe || !this.everConnected ? "waiting" : "off")
+        }
+    }
+
+    // -- Starlight Streams: competitive mode (max performance), switched on and off during the stream
+    isCompetitive(): boolean {
+        return !!this.streamSettings?.competitive
+    }
+    async setCompetitive(on: boolean) {
+        if (this.restartingStream || on == this.isCompetitive()) {
+            return
+        }
+        const saved = getLocalStreamSettings(this.bootstrapDefaults)
+        let next: Settings
+        let bitrate: number
+        if (on) {
+            try {
+                localStorage.setItem("starlight-before-competitive", JSON.stringify(saved))
+            } catch {
+                // storage might be unavailable
+            }
+            const caps = await getDeviceCaps().catch(() => null)
+            next = { ...saved, ...competitiveSettings(caps, this.permissions) }
+            // As much as the connection carries (never more than measured: the stream would choke)
+            const mbps = cachedMbps()
+            bitrate = mbps ? Math.max(5000, Math.min(next.bitrate, Math.round(mbps * 1000 * 0.85))) : this.streamSettings.bitrate
+        } else {
+            let before: Settings | null = null
+            try {
+                before = JSON.parse(localStorage.getItem("starlight-before-competitive") ?? "null")
+            } catch {
+                before = null
+            }
+            next = { ...saved, ...(before ?? {}), competitive: false }
+            bitrate = next.bitrate
+        }
+        setLocalStreamSettings(next)
+        this.streamSettings = { ...this.streamSettings, ...next, bitrate }
+        this.qualityCeiling = null
+        this.sidebar.onCompetitiveChange(on)
+        showNotification(on ? I.stream.competitiveOn : I.stream.competitiveOff, "info")
+        await this.replaceStream(I.stream.changingQuality, false)
     }
     switchDisplay(display: number, animate = true) {
         const from = this.getCurrentDisplay()
@@ -1003,6 +1128,14 @@ class ViewerApp implements Component {
             event.stopPropagation()
             if (!event.repeat) {
                 void this.exitStream()
+            }
+            return
+        } else if (event.ctrlKey && event.shiftKey && !event.altKey && event.code == "KeyX") {
+            // Starlight Streams: emergency mute of the microphone
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) {
+                this.toggleMicMuted()
             }
             return
         } else if (event.ctrlKey && event.shiftKey && !event.altKey && event.code == "KeyD") {
@@ -1569,6 +1702,31 @@ function settingLabel(key: typeof RISKY_KEYS[number], settings: Settings): strin
     }
 }
 
+/// Starlight Streams: the microphone's state in the top right corner (next to the connection dot)
+class MicIndicator {
+    private root = el("div", "sl-mic")
+    private state: "off" | "waiting" | "live" | "muted" = "off"
+
+    constructor() {
+        this.root.hidden = true
+    }
+    mount(parent: HTMLElement) {
+        if (!this.root.isConnected) {
+            parent.appendChild(this.root)
+        }
+    }
+    set(state: "off" | "waiting" | "live" | "muted") {
+        if (state == this.state) {
+            return
+        }
+        this.state = state
+        this.root.hidden = state == "off"
+        this.root.dataset.state = state
+        this.root.replaceChildren(icon(state == "muted" ? "micOff" : "mic"))
+        this.root.title = state == "muted" ? I.stream.micMuted : state == "waiting" ? I.stream.micWaiting : I.stream.micLive
+    }
+}
+
 /// The home page's start animation, taken as soon as the page loads
 let EARLY_LAUNCH: LaunchReveal | null = null
 
@@ -1863,12 +2021,17 @@ class ViewerSidebar implements Component, Sidebar, ScreenKeyboardListener {
     private gameMouseSwitch = el("span", "sl-switch")
 
     private statsRow: HTMLButtonElement
+    private micRow = el("button", "sl-side-row sl-side-switch-row")
+    private micSwitch = el("span", "sl-switch")
+    private competitiveRow = el("button", "sl-side-row sl-side-switch-row")
+    private competitiveSwitch = el("span", "sl-switch")
 
     private mouseMode = el("select", "sl-select")
     private touchMode = el("select", "sl-select")
 
     private displayButtons: Array<HTMLButtonElement> = []
     private displayButtonRow = el("div", "sl-cells sl-cells--num")
+    private secondScreenRow = el("div", "sl-cells")
 
     constructor(app: ViewerApp) {
         this.app = app
@@ -1894,6 +2057,26 @@ class ViewerSidebar implements Component, Sidebar, ScreenKeyboardListener {
         this.gameMouseRow.addEventListener("click", () => this.app.setGameMouse(!this.app.isGameMouse(), true))
         this.onGameMouseChange(false)
 
+        // -- Always-on microphone
+        this.micRow.type = "button"
+        const micText = el("span", "sl-side-game-mouse-text")
+        micText.append(el("span", "title", I.stream.microphone), el("span", "sl-mono sl-muted", I.stream.micHint))
+        this.micSwitch.setAttribute("role", "switch")
+        this.micSwitch.setAttribute("aria-label", I.stream.microphone)
+        this.micRow.append(micText, this.micSwitch)
+        this.micRow.addEventListener("click", () => this.app.setMicrophone(!this.app.isMicrophoneOn()))
+        this.onMicrophoneChange(this.app.isMicrophoneOn())
+
+        // -- Competitive mode
+        this.competitiveRow.type = "button"
+        const competitiveText = el("span", "sl-side-game-mouse-text")
+        competitiveText.append(el("span", "title", I.stream.competitive), el("span", "sl-mono sl-muted", I.stream.competitiveHint))
+        this.competitiveSwitch.setAttribute("role", "switch")
+        this.competitiveSwitch.setAttribute("aria-label", I.stream.competitive)
+        this.competitiveRow.append(competitiveText, this.competitiveSwitch)
+        this.competitiveRow.addEventListener("click", () => this.app.setCompetitive(!this.app.isCompetitive()))
+        this.onCompetitiveChange(this.app.isCompetitive())
+
         // -- Unlock the pc's lock screen with the Windows PIN
         const unlock = this.row("key", I.stream.unlockButtonPlain)
         unlock.addEventListener("click", () => this.app.autoUnlock(true))
@@ -1901,7 +2084,9 @@ class ViewerSidebar implements Component, Sidebar, ScreenKeyboardListener {
         // -- Displays
         const displays = el("div", "sl-side-block")
         this.renderDisplayButtons()
-        displays.append(el("span", "sl-label", I.stream.display), this.displayButtonRow, el("span", "sl-muted sl-side-hint", I.stream.displayHotkeyHint))
+        displays.append(el("span", "sl-label", I.stream.display), this.displayButtonRow, el("span", "sl-muted sl-side-hint", I.stream.displayHotkeyHint),
+            el("span", "sl-label sl-side-label-gap", I.stream.secondScreen), this.secondScreenRow, el("span", "sl-muted sl-side-hint", I.stream.secondScreenHint))
+        this.app.getSecondScreen().addChangeListener(display => this.onSecondScreenChange(display))
 
         // -- Actions
         const fullscreen = this.row("fullscreen", I.stream.fullscreen, "F11")
@@ -1965,7 +2150,7 @@ class ViewerSidebar implements Component, Sidebar, ScreenKeyboardListener {
         exit.appendChild(el("span", "key", "Ctrl Shift Q"))
         exit.addEventListener("click", () => this.app.exitStream())
 
-        this.div.append(head, this.gameMouseRow, unlock, displays, fullscreen, lockMouse, keyboard, sendKeycode, this.statsRow, modes, exit)
+        this.div.append(head, this.gameMouseRow, this.micRow, this.competitiveRow, unlock, displays, fullscreen, lockMouse, keyboard, sendKeycode, this.statsRow, modes, exit)
         this.updateSummary()
     }
 
@@ -1994,6 +2179,33 @@ class ViewerSidebar implements Component, Sidebar, ScreenKeyboardListener {
 
     onStatsChange(shown: boolean) {
         this.statsRow.setAttribute("aria-pressed", shown ? "true" : "false")
+    }
+
+    /// Off, then the displays in the order the monitors sit
+    private renderSecondScreenButtons(order: Array<number>) {
+        this.secondScreenRow.replaceChildren()
+        for (const display of [null, ...order]) {
+            const cell = el("button", "sl-cell", display == null ? I.stream.off : `${display}`)
+            cell.type = "button"
+            cell.dataset.display = display == null ? "" : `${display}`
+            cell.addEventListener("click", () => this.app.getSecondScreen().show(display))
+            this.secondScreenRow.appendChild(cell)
+        }
+        this.onSecondScreenChange(this.app.getSecondScreen().getDisplay())
+    }
+    private onSecondScreenChange(display: number | null) {
+        for (const cell of Array.from(this.secondScreenRow.children) as Array<HTMLElement>) {
+            cell.setAttribute("aria-pressed", cell.dataset.display == (display == null ? "" : `${display}`) ? "true" : "false")
+        }
+    }
+
+    onMicrophoneChange(on: boolean) {
+        this.micSwitch.setAttribute("aria-checked", on ? "true" : "false")
+    }
+
+    onCompetitiveChange(on: boolean) {
+        this.competitiveSwitch.setAttribute("aria-checked", on ? "true" : "false")
+        this.updateSummary()
     }
 
     onGameMouseChange(enabled: boolean) {
@@ -2031,6 +2243,7 @@ class ViewerSidebar implements Component, Sidebar, ScreenKeyboardListener {
             order.sort((a, b) => (position(a)?.x ?? 0) - (position(b)?.x ?? 0) || (position(a)?.y ?? 0) - (position(b)?.y ?? 0))
         }
         this.displayButtons = new Array(count)
+        this.renderSecondScreenButtons(order)
         for (const display of order) {
             const cell = el("button", "sl-cell", `${display}`)
             cell.type = "button"

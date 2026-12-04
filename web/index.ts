@@ -68,6 +68,16 @@ startApp()
 type DisplayStates = "hosts" | "games" | "settings"
 
 type AppState = { display: DisplayStates, hostId?: number }
+/// Starlight Streams: rows fade in when a view opens, not every time it re-renders (that flickered)
+let entranceTimer: number | null = null
+function playEntrance() {
+    document.body.classList.add("sl-entering")
+    if (entranceTimer != null) {
+        window.clearTimeout(entranceTimer)
+    }
+    entranceTimer = window.setTimeout(() => document.body.classList.remove("sl-entering"), 900)
+}
+
 function setAppState(state: AppState, pushHistory: boolean) {
     if (pushHistory) {
         history.pushState(state, "")
@@ -595,9 +605,10 @@ class MainApp implements Component {
             this.pageTitle.textContent = I.home.settings
         }
 
-        // Mount the new display
+        // Mount the new display (rows come in with a short animation, only when a view opens)
         if (display == "hosts") {
             if (this.currentDisplay != "settings") {
+                playEntrance()
                 this.hostList.mount(this.content)
             }
 
@@ -608,6 +619,7 @@ class MainApp implements Component {
                 this.gameList.addForceReloadListener(this.forceFetch.bind(this))
             }
 
+            playEntrance()
             this.gameList.mount(this.content)
 
             this.refreshGameListActiveGame()

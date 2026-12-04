@@ -8,6 +8,7 @@ const trueDefaultSettings: Settings =
     "hideSidebarButton": false,
     // Starlight Streams: measure the connection before each stream and pick resolution, fps and bitrate
     "autoQuality": true,
+    "competitive": false,
     "bitrate": 20000,
     "fps": 60,
     // possible values: "720p", "1080p", "1440p", "4k", "native", "custom"

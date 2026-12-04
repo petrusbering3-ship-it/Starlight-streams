@@ -31,6 +31,8 @@ const PATHS = {
     exit: `<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/>`,
     save: `<path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7M8 21v-7h8v7"/>`,
     terminal: `<path d="M4 17l6-5-6-5M12 19h8"/>`,
+    mic: `<rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 18.5V22"/>`,
+    micOff: `<path d="M3 3l18 18M9 9v2.5a3 3 0 0 0 5 2.2M15 9.5V5.5a3 3 0 0 0-5.7-1.3M19 10.5v1a7 7 0 0 1-1.1 3.8M5 10.5v1a7 7 0 0 0 11 5.7M12 18.5V22"/>`,
 } as const
 
 export type IconName = keyof typeof PATHS

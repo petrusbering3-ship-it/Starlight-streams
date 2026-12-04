@@ -59,7 +59,7 @@ export function pickQuality(mbps: number): Partial<Settings> {
 const CACHE_MS = 10 * 60_000
 const CACHE_KEY = "starlight-speedtest"
 
-function cachedMbps(): number | null {
+export function cachedMbps(): number | null {
     try {
         const saved = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null")
         // Only on the same address: at home and away are different connections
