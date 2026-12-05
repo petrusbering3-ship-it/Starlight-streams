@@ -33,6 +33,8 @@ const STARLIGHT_VERSION: &str = match option_env!("STARLIGHT_VERSION") {
     None => "dev",
 };
 const DISPLAYS_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
+/// Starlight Mic: the copy in the user's session takes the microphone's sound here (local only)
+const MIC_PORT: u16 = 47901;
 
 #[cfg(windows)]
 fn default_displays_file() -> PathBuf {
@@ -194,6 +196,36 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
         authorization.as_bytes(),
         format!("Bearer {token}").as_bytes(),
     );
+
+    // Starlight Mic: the browser's microphone, raw sound until the connection closes. The copy in the
+    // user's session plays it (it can use the user's audio devices)
+    if method == "POST" && path == "/mic" {
+        if !authorized {
+            return respond(&mut stream, "401 Unauthorized", "");
+        }
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        ensure_helper(displays_file);
+        let mut helper = None;
+        for _ in 0..30 {
+            if let Ok(connection) = TcpStream::connect(("127.0.0.1", MIC_PORT)) {
+                helper = Some(connection);
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let Some(mut helper) = helper else {
+            return respond(
+                &mut stream,
+                "503 Service Unavailable",
+                "the microphone helper isn't running",
+            );
+        };
+        let _ = helper.set_nodelay(true);
+        stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n")?;
+        // (the reader may already hold the first sound after the headers)
+        std::io::copy(&mut reader, &mut helper)?;
+        return Ok(());
+    }
 
     if method == "GET"
         && let Some(index) = path.strip_prefix("/thumbnail?index=")
@@ -501,6 +533,9 @@ fn write_displays_forever(path: &PathBuf) -> ! {
     if !single_helper_instance() {
         std::process::exit(0);
     }
+
+    #[cfg(windows)]
+    thread::spawn(mic::serve);
 
     let activity = activity_file(path);
     let heartbeat = helper_heartbeat_file(path);
@@ -973,4 +1008,138 @@ fn list_displays() -> Vec<Display> {
 #[cfg(not(windows))]
 fn list_displays() -> Vec<Display> {
     Vec::new()
+}
+
+// -- Starlight Mic
+
+/// Plays the browser's microphone (16 bit, 48 kHz, mono) into VB-Audio's "CABLE Input". Windows shows
+/// the other end, "CABLE Output", as a microphone (renamed "Starlight Mic" by update-pc.ps1). At most
+/// 60 ms is kept waiting, so the delay can't grow.
+#[cfg(windows)]
+mod mic {
+    use std::{
+        collections::VecDeque,
+        io::Read,
+        net::TcpListener,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    const RATE: f64 = 48_000.0;
+    const MAX_WAITING: usize = 2_880; // 60 ms
+    const KEEP_WAITING: usize = 960; // 20 ms after dropping
+
+    type Samples = Arc<Mutex<VecDeque<f32>>>;
+
+    pub fn serve() {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", super::MIC_PORT)) else {
+            return;
+        };
+        let samples: Samples = Arc::new(Mutex::new(VecDeque::new()));
+        // Started with the first connection, then kept (it plays silence in between)
+        let mut output: Option<cpal::Stream> = None;
+
+        for mut connection in listener.incoming().flatten() {
+            if output.is_none() {
+                output = start_output(samples.clone());
+                if output.is_none() {
+                    eprintln!("Starlight Mic: VB-Audio Virtual Cable (\"CABLE Input\") not found");
+                }
+            }
+            // A browser that's gone sends nothing: let the next one in
+            let _ = connection.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut bytes = [0u8; 4096];
+            let mut odd: Option<u8> = None;
+            while let Ok(read) = connection.read(&mut bytes) {
+                if read == 0 {
+                    break;
+                }
+                let Ok(mut waiting) = samples.lock() else {
+                    return;
+                };
+                let mut data = bytes[..read].iter().copied();
+                if let Some(low) = odd.take()
+                    && let Some(high) = data.next()
+                {
+                    waiting.push_back(i16::from_le_bytes([low, high]) as f32 / 32768.0);
+                }
+                while let Some(low) = data.next() {
+                    match data.next() {
+                        Some(high) => {
+                            waiting.push_back(i16::from_le_bytes([low, high]) as f32 / 32768.0)
+                        }
+                        None => odd = Some(low),
+                    }
+                }
+                if waiting.len() > MAX_WAITING {
+                    let extra = waiting.len() - KEEP_WAITING;
+                    waiting.drain(..extra);
+                }
+            }
+            if let Ok(mut waiting) = samples.lock() {
+                waiting.clear();
+            }
+        }
+    }
+
+    fn start_output(samples: Samples) -> Option<cpal::Stream> {
+        let host = cpal::default_host();
+        // Only the cable: never the speakers
+        let device = host.output_devices().ok()?.find(|device| {
+            device
+                .name()
+                .map(|name| name.starts_with("CABLE Input") || name.contains("Starlight Mic Input"))
+                .unwrap_or(false)
+        })?;
+        let config = device.default_output_config().ok()?;
+        let channels = config.channels() as usize;
+        let step = RATE / config.sample_rate().0 as f64;
+        let stream_config: cpal::StreamConfig = config.clone().into();
+
+        // 48 kHz in, the device's rate out (usually 48 kHz too: then one by one)
+        let mut position = 0.0f64;
+        let mut current = 0.0f32;
+        let mut next_sample = move || {
+            position += step;
+            if let Ok(mut waiting) = samples.lock() {
+                while position >= 1.0 {
+                    position -= 1.0;
+                    current = waiting.pop_front().unwrap_or(0.0);
+                }
+            }
+            current
+        };
+
+        let error = |err| eprintln!("Starlight Mic: {err}");
+        let stream = match config.sample_format() {
+            cpal::SampleFormat::F32 => device.build_output_stream(
+                &stream_config,
+                move |out: &mut [f32], _| {
+                    for frame in out.chunks_mut(channels) {
+                        let sample = next_sample();
+                        frame.fill(sample);
+                    }
+                },
+                error,
+                None,
+            ),
+            cpal::SampleFormat::I16 => device.build_output_stream(
+                &stream_config,
+                move |out: &mut [i16], _| {
+                    for frame in out.chunks_mut(channels) {
+                        let sample = (next_sample() * 32767.0) as i16;
+                        frame.fill(sample);
+                    }
+                },
+                error,
+                None,
+            ),
+            _ => return None,
+        }
+        .ok()?;
+        stream.play().ok()?;
+        Some(stream)
+    }
 }

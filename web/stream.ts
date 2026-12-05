@@ -22,6 +22,7 @@ import { cachedMbps, measureAutoQuality } from "./stream/auto_quality"
 import { getDeviceCaps } from "./stream/device_caps"
 import { ConnectionDot } from "./stream/connection_dot"
 import { SecondScreen } from "./stream/second_screen"
+import { MicSender } from "./stream/mic_sender"
 import { LaunchReveal } from "./component/launch_transition"
 import { VideoEnhancer } from "./stream/video/enhancer"
 import { QualityLevel, QualityMonitor, stepDown, stepUp } from "./stream/quality_monitor"
@@ -262,6 +263,7 @@ class ViewerApp implements Component {
         this.hostId = hostId
         this.displaySwitcher = new DisplaySwitcher(hostId)
         this.secondScreen = new SecondScreen(api, hostId)
+        this.micSender = new MicSender(api, hostId)
         this.displayOverview = new DisplayOverview(api, hostId, () => this.getCurrentDisplay(), (display, name) => {
             // The overview has its own zoom animation
             this.switchDisplay(display, false)
@@ -622,8 +624,10 @@ class ViewerApp implements Component {
             this.connectionDot.reset()
             this.connectionDot.mount(document.body)
             // A new stream: the microphone starts unmuted (as set)
-            this.micPipe()?.setMuted(this.micMuted)
             this.micIndicator.mount(document.body)
+            if (this.isMicrophoneOn()) {
+                this.startMic()
+            }
             this.updateMicIndicator()
             this.secondScreen.mount(document.body)
 
@@ -735,11 +739,12 @@ class ViewerApp implements Component {
         this.stream.getVideoRenderer()?.onUserInteraction()
         this.stream.getAudioPlayer()?.onUserInteraction()
 
+        this.micSender?.onUserInteraction()
         const micListener = this.stream.getMicrophoneListener()
         if (micListener && "onUserInteraction" in micListener && typeof micListener.onUserInteraction == "function") {
             micListener.onUserInteraction()
             // The browser asks for the microphone now: show it as live once it's there
-            if (this.isMicrophoneOn() && !this.micMuted && !this.micPipe()?.isLive()) {
+            if (this.isMicrophoneOn() && !this.micMuted && !this.micSender.isLive()) {
                 window.setTimeout(() => this.updateMicIndicator(), 800)
             }
         }
@@ -881,6 +886,8 @@ class ViewerApp implements Component {
     // push-to-talk decides when the others hear it. Ctrl+Shift+X mutes it for a moment.
     private micMuted = false
     private micIndicator = new MicIndicator()
+    /// Starlight Mic: this device's microphone to "Starlight Mic" on the pc
+    private micSender: MicSender
     /// Another display as a small window in a corner
     private secondScreen: SecondScreen
 
@@ -892,27 +899,22 @@ class ViewerApp implements Component {
         // (the sidebar asks before the stream settings exist)
         return !!this.streamSettings?.microphone
     }
-    private micPipe(): { setMuted(muted: boolean): void, isLive(): boolean } | null {
-        const listener = this.stream.getMicrophoneListener() as any
-        return listener && typeof listener.setMuted == "function" ? listener : null
+    private startMic() {
+        this.micSender.setMuted(this.micMuted)
+        this.micSender.start().catch(() => showNotification(I.stream.micBlocked))
+        this.micSender.onUserInteraction()
+        // shown as live once it's sending
+        window.setTimeout(() => this.updateMicIndicator(), 1500)
     }
-    async setMicrophone(on: boolean) {
-        if (this.restartingStream) {
-            return
-        }
+    setMicrophone(on: boolean) {
         this.micMuted = false
         setLocalStreamSettings({ ...getLocalStreamSettings(this.bootstrapDefaults), microphone: on })
-        const wasNegotiated = this.micPipe() != null
         this.streamSettings = { ...this.streamSettings, microphone: on }
         this.sidebar.onMicrophoneChange(on)
-        if (on && !wasNegotiated) {
-            // The microphone is set up when a stream starts: start this one again, with it
-            showNotification(I.stream.micStarting, "info")
-            await this.replaceStream(I.stream.micStarting, false)
+        if (on) {
+            this.startMic()
         } else {
-            this.micPipe()?.setMuted(!on)
-            // Asks the browser for the microphone right away (it needs a click: this is one)
-            this.onUserInteraction()
+            this.micSender.stop()
         }
         this.updateMicIndicator()
     }
@@ -921,7 +923,7 @@ class ViewerApp implements Component {
             return
         }
         this.micMuted = !this.micMuted
-        this.micPipe()?.setMuted(this.micMuted)
+        this.micSender.setMuted(this.micMuted)
         showNotification(this.micMuted ? I.stream.micMuted : I.stream.micLive, this.micMuted ? "warn" : "info")
         this.updateMicIndicator()
     }
@@ -931,9 +933,7 @@ class ViewerApp implements Component {
         } else if (this.micMuted) {
             this.micIndicator.set("muted")
         } else {
-            const pipe = this.micPipe()
-            // No microphone pipe after connecting: the pc (Sunshine) doesn't take one (a message said so)
-            this.micIndicator.set(pipe?.isLive() ? "live" : pipe || !this.everConnected ? "waiting" : "off")
+            this.micIndicator.set(this.micSender.isLive() ? "live" : "waiting")
         }
     }
 

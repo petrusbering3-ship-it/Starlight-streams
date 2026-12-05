@@ -649,6 +649,19 @@ class WebRtcControlStream implements IControlStream {
                 }
 
                 this.sendKeysCompact()
+
+                // Starlight Streams: a release also goes on the reliable channel. The snapshots above
+                // may be lost or held up on a busy connection, and the pc kept the key pressed (and
+                // Windows started repeating it). A second release does nothing.
+                if (input.inner.action == KeyAction.Up) {
+                    this.trySendOn(this.keys, new ControlPacket.Keyboard({
+                        action: KeyAction.Up,
+                        flags: input.inner.flags,
+                        keyCode: input.inner.keyCode,
+                        modifiers: input.inner.modifiers,
+                        zero: 0,
+                    }))
+                }
                 break
             case ClientInputEvent_Tags.ControllerConnect:
                 controllerNumber = input.inner.controllerNumber % 16
@@ -768,7 +781,8 @@ class WebRtcControlStream implements IControlStream {
 
     // Starlight Streams: mouse moves go out right away (at most every 2 ms), not once per screen
     // refresh: on a 60 Hz screen that waited up to 16.7 ms, and aiming only moved 60 times a second
-    private static readonly POINTER_FLUSH_MS = 2
+    // 250 a second: smooth, and leaves room for the keys on a busy connection
+    private static readonly POINTER_FLUSH_MS = 4
     private lastPointerFlush = 0
     private pointerFlushScheduled = false
     private pointerFlushChannel: MessageChannel | null = null

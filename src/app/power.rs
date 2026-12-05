@@ -402,6 +402,51 @@ pub async fn agent_request(
 }
 
 /// Like [agent_request], for binary bodies (display screenshots)
+/// Starlight Streams: opens a connection to the power agent that stays open (the microphone's sound
+/// goes through it). The agent answers 200 when it's ready.
+pub async fn agent_open_stream(
+    host_address: &str,
+    port: u16,
+    token: &str,
+    path: &str,
+) -> Result<TcpStream, AppError> {
+    let address = if host_address.contains(':') && !host_address.starts_with('[') {
+        format!("[{host_address}]:{port}")
+    } else {
+        format!("{host_address}:{port}")
+    };
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: keep-alive\r\n\r\n"
+    );
+
+    let stream = timeout(Duration::from_secs(5), async {
+        let mut stream = TcpStream::connect(&address).await?;
+        stream.set_nodelay(true)?;
+        stream.write_all(request.as_bytes()).await?;
+        // "HTTP/1.1 200 OK" and an empty line
+        // (read until the status is complete: it can arrive in pieces)
+        let mut answer = [0u8; 64];
+        let mut read = 0;
+        while read < 12 {
+            let more = stream.read(&mut answer[read..]).await?;
+            if more == 0 {
+                break;
+            }
+            read += more;
+        }
+        if !answer[..read].starts_with(b"HTTP/1.1 200") {
+            return Err(std::io::Error::other(
+                "the power agent refused the microphone",
+            ));
+        }
+        Ok::<_, std::io::Error>(stream)
+    })
+    .await
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+
+    Ok(stream)
+}
+
 pub async fn agent_request_bytes(
     host_address: &str,
     port: u16,

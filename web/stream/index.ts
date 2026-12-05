@@ -231,7 +231,9 @@ export class Stream implements Component {
             bitrate: this.settings.bitrate,
             hdr: this.settings.hdr,
             localAudioPlayMode: this.settings.playAudioLocal,
-            microphone: this.settings.microphone,
+            // Starlight Streams: the microphone goes its own way (Starlight Mic, stream/mic_sender.ts),
+            // most Sunshine versions don't take one
+            microphone: false,
             supportedCodecs: dataCodecs,
             preferredCodecs: codecHint,
         }
@@ -377,11 +379,7 @@ export class Stream implements Component {
         // Set input
         this.input.onStreamStart(connectData.capabilities, [connectData.videoSetup.width, connectData.videoSetup.height])
 
-        if (this.settings.microphone && !connectData.microphoneType) {
-            const micUnsupportedMessage = "Microphone is not supported by the host or the data transport option"
-            this.logger.debug(micUnsupportedMessage)
-            showNotification(micUnsupportedMessage)
-        }
+
 
         // Create pipelines
         await this.createPipelines(connectData)

@@ -23,6 +23,28 @@ if ($RegisterAutoUpdate) {
 }
 
 
+# Starlight Mic: the microphone end of VB-Audio Virtual Cable ("CABLE Output") is shown as "Starlight Mic".
+# Starlight plays the browser's microphone into the cable. Only once: afterwards it's called Starlight Mic.
+try {
+    $renamed = $false
+    $captures = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture"
+    Get-ChildItem $captures -ErrorAction SilentlyContinue | ForEach-Object {
+        $properties = Join-Path $_.PSPath "Properties"
+        $values = Get-ItemProperty $properties -ErrorAction SilentlyContinue
+        $interface = $values."{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
+        $name = $values."{a45c254e-df1c-4efd-8020-67d146a850e0},2"
+        if ($interface -like "*VB-Audio*" -and $name -eq "CABLE Output") {
+            Set-ItemProperty $properties -Name "{a45c254e-df1c-4efd-8020-67d146a850e0},2" -Value "Starlight Mic" -ErrorAction Stop
+            $renamed = $true
+        }
+    }
+    if ($renamed) {
+        Restart-Service audiosrv -Force -ErrorAction SilentlyContinue
+    }
+} catch {
+    # not important enough to stop for (it can be renamed by hand in the sound settings)
+}
+
 Start-Transcript -Path (Join-Path $env:TEMP "starlight-update-pc.log") -Force | Out-Null
 
 try {

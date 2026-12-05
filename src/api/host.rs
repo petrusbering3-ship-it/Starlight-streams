@@ -247,6 +247,40 @@ struct DisplayThumbnailQuery {
     index: u32,
 }
 
+/// Starlight Streams: the microphone. The browser sends raw sound (16 bit, 48 kHz, mono) over a web
+/// socket; it goes straight on to the power agent, which plays it into "Starlight Mic" on the pc.
+#[get("/host/mic")]
+async fn host_mic(
+    mut user: AuthenticatedUser,
+    Query(query): Query<GetHostQuery>,
+    request: actix_web::HttpRequest,
+    body: actix_web::web::Payload,
+) -> Result<HttpResponse, actix_web::Error> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let host = user.host(HostId(query.host_id)).await?;
+    let mut agent = host.open_mic(&mut user).await?;
+
+    let (response, session, mut messages) = actix_ws::handle(&request, body)?;
+    spawn(async move {
+        while let Some(Ok(message)) = messages.next().await {
+            match message {
+                actix_ws::Message::Binary(sound) => {
+                    if agent.write_all(&sound).await.is_err() {
+                        break;
+                    }
+                }
+                actix_ws::Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        let _ = session.close(None).await;
+    });
+
+    Ok(response)
+}
+
 /// A small screenshot of a display of the pc (Starlight Streams display overview)
 #[get("/host/display-thumbnail")]
 async fn host_display_thumbnail(

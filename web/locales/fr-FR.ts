@@ -19,6 +19,7 @@ export const frFr: Translations = {
         guestLinkFailed: "Couldn't create the guest link.",
     },
     stream: {
+        micBlocked: "Starlight Mic: the browser gave no microphone. Allow it in the address bar (the lock or mic icon) and turn Microphone on again.",
         route: "Route",
         routeDirect: "Direct",
         routeDetour: "Detour (slower)",

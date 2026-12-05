@@ -81,6 +81,8 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 # Screenshots of the displays for the display overview in the stream
 jpeg-encoder = "0.7.1"
+# Starlight Mic: plays the browser's microphone into the virtual audio cable
+cpal = "0.15.3"
 
 [lints.clippy]
 too_many_arguments = "allow"
