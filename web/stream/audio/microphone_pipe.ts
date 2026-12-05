@@ -62,7 +62,11 @@ export class MicrophonePipe implements Pipe {
 
         let microphone
         try {
-            microphone = await navigator.mediaDevices.getUserMedia({ audio: true })
+            // Starlight Streams: least delay. No echo cancellation (headphones don't need it and it
+            // adds delay); noise suppression and auto volume stay on
+            microphone = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+            })
         } catch (e) {
             this.logger?.debug(`Failed to aquire microphone: ${e}`)
             showNotification(`Failed to aquire microphone!`)

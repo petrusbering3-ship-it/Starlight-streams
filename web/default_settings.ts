@@ -27,7 +27,7 @@ const trueDefaultSettings: Settings =
     // Starlight Streams: "off", "auto" (only when the picture is enlarged), "low", "medium", "high"
     "sharpening": "off",
     "playAudioLocal": false,
-    "microphone": false,
+    "microphone": true,
     // possible values: "highres", "normal"
     "mouseScrollMode": "highres",
     // possible values: "relative", "follow", "pointAndDrag"
