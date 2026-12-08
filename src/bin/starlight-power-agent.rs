@@ -37,8 +37,8 @@ const DISPLAYS_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
 const MIC_PORT: u16 = 47901;
 /// Clipboard sync: the copy in the user's session reads and writes the clipboard here (local only)
 const CLIPBOARD_PORT: u16 = 47902;
-/// Larger text is not synced
-const CLIPBOARD_MAX_BYTES: usize = 1_000_000;
+/// Larger text or images are not synced
+const CLIPBOARD_MAX_BYTES: usize = 20_000_000;
 
 #[cfg(windows)]
 fn default_displays_file() -> PathBuf {
@@ -204,9 +204,19 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
         format!("Bearer {token}").as_bytes(),
     );
 
-    // Clipboard sync: read (GET) or set (POST, the text as body) the pc's clipboard. The copy in the
-    // user's session does it (the clipboard belongs to the user's session)
-    if path == "/clipboard" && (method == "GET" || method == "POST") {
+    // Clipboard sync. The copy in the user's session does it (the clipboard belongs to the session):
+    //   GET /clipboard           the text          POST /clipboard        sets the text (body)
+    //   GET /clipboard/image     the image (png)   POST /clipboard/image  sets the image (png body)
+    //   GET /clipboard/state     "<number that changes with every copy> <text|image|other>"
+    let command = match (method, path) {
+        ("GET", "/clipboard") => Some(b'G'),
+        ("POST", "/clipboard") => Some(b'S'),
+        ("GET", "/clipboard/image") => Some(b'g'),
+        ("POST", "/clipboard/image") => Some(b's'),
+        ("GET", "/clipboard/state") => Some(b'N'),
+        _ => None,
+    };
+    if let Some(command) = command {
         if !authorized {
             return respond(&mut stream, "401 Unauthorized", "");
         }
@@ -219,13 +229,18 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
         let Ok(mut helper) = TcpStream::connect(("127.0.0.1", CLIPBOARD_PORT)) else {
             return respond(&mut stream, "503 Service Unavailable", "");
         };
-        helper.set_read_timeout(Some(Duration::from_secs(3)))?;
-        helper.write_all(if method == "GET" { b"G" } else { b"S" })?;
+        helper.set_read_timeout(Some(Duration::from_secs(5)))?;
+        helper.write_all(&[command])?;
         helper.write_all(&body)?;
         helper.shutdown(std::net::Shutdown::Write)?;
-        let mut text = Vec::new();
-        helper.read_to_end(&mut text)?;
-        return respond(&mut stream, "200 OK", &String::from_utf8_lossy(&text));
+        let mut answer = Vec::new();
+        helper.read_to_end(&mut answer)?;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            answer.len()
+        )?;
+        return stream.write_all(&answer);
     }
 
     // Starlight Mic: the browser's microphone, raw sound until the connection closes. The copy in the
@@ -1179,14 +1194,60 @@ mod mic {
 
 // -- Clipboard sync
 
-/// Reads ("G") or sets ("S" + text) the clipboard of the user's session, for the stream's clipboard sync
+/// The clipboard of the user's session, for the stream's clipboard sync: text ("G" read, "S" set),
+/// images as png ("g" read, "s" set), and "N": what's on it now (cheap, read every 1.5 s)
 #[cfg(windows)]
 mod clipboard {
     use std::{
-        io::{Read, Write},
+        borrow::Cow,
+        io::{Cursor, Read, Write},
         net::TcpListener,
         time::Duration,
     };
+
+    use windows_sys::Win32::System::DataExchange::{
+        GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    };
+
+    const CF_UNICODETEXT: u32 = 13;
+    const CF_DIB: u32 = 8;
+
+    /// "<number that changes with every copy> <text|image|other>"
+    fn state() -> String {
+        unsafe {
+            // text first: Excel and Word cells come with a picture of them too
+            let kind = if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+                "text"
+            } else if IsClipboardFormatAvailable(CF_DIB) != 0 {
+                "image"
+            } else {
+                "other"
+            };
+            format!("{} {kind}", GetClipboardSequenceNumber())
+        }
+    }
+
+    fn to_png(image: &arboard::ImageData) -> Option<Vec<u8>> {
+        let rgba = image::RgbaImage::from_raw(
+            image.width as u32,
+            image.height as u32,
+            image.bytes.to_vec(),
+        )?;
+        let mut png = Cursor::new(Vec::new());
+        rgba.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    }
+
+    fn from_png(png: &[u8]) -> Option<arboard::ImageData<'static>> {
+        let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .ok()?
+            .to_rgba8();
+        Some(arboard::ImageData {
+            width: rgba.width() as usize,
+            height: rgba.height() as usize,
+            bytes: Cow::Owned(rgba.into_raw()),
+        })
+    }
 
     pub fn serve() {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", super::CLIPBOARD_PORT)) else {
@@ -1212,6 +1273,19 @@ mod clipboard {
                 }
                 Some((b'S', text)) => {
                     let _ = clipboard.set_text(String::from_utf8_lossy(text).into_owned());
+                }
+                Some((b'N', _)) => {
+                    let _ = connection.write_all(state().as_bytes());
+                }
+                Some((b'g', _)) => {
+                    if let Some(png) = clipboard.get_image().ok().and_then(|image| to_png(&image)) {
+                        let _ = connection.write_all(&png);
+                    }
+                }
+                Some((b's', png)) => {
+                    if let Some(image) = from_png(png) {
+                        let _ = clipboard.set_image(image);
+                    }
                 }
                 _ => {}
             }

@@ -254,12 +254,75 @@ async fn get_host_clipboard(
     Query(query): Query<GetHostQuery>,
 ) -> Result<HttpResponse, AppError> {
     let host = user.host(HostId(query.host_id)).await?;
-    let text = host.clipboard(&mut user, None).await?;
+    let text = host.clipboard(&mut user, "GET", "/clipboard", &[]).await?;
 
     Ok(HttpResponse::Ok()
         .content_type("text/plain; charset=utf-8")
         .insert_header(("Cache-Control", "no-store"))
         .body(text))
+}
+
+/// Starlight Streams: clipboard sync, what's on the pc's clipboard ("<number> <text|image|other>")
+#[get("/host/clipboard/state")]
+async fn get_host_clipboard_state(
+    mut user: AuthenticatedUser,
+    Query(query): Query<GetHostQuery>,
+) -> Result<HttpResponse, AppError> {
+    let host = user.host(HostId(query.host_id)).await?;
+    let state = host
+        .clipboard(&mut user, "GET", "/clipboard/state", &[])
+        .await?;
+
+    Ok(HttpResponse::Ok()
+        .content_type("text/plain; charset=utf-8")
+        .insert_header(("Cache-Control", "no-store"))
+        .body(state))
+}
+
+/// Starlight Streams: clipboard sync, the image on the pc's clipboard (png)
+#[get("/host/clipboard/image")]
+async fn get_host_clipboard_image(
+    mut user: AuthenticatedUser,
+    Query(query): Query<GetHostQuery>,
+) -> Result<HttpResponse, AppError> {
+    let host = user.host(HostId(query.host_id)).await?;
+    let png = host
+        .clipboard(&mut user, "GET", "/clipboard/image", &[])
+        .await?;
+    if png.is_empty() {
+        return Ok(HttpResponse::NoContent().finish());
+    }
+
+    Ok(HttpResponse::Ok()
+        .content_type("image/png")
+        .insert_header(("Cache-Control", "no-store"))
+        .body(png))
+}
+
+/// Starlight Streams: clipboard sync, puts an image (png body, up to 20 MB) on the pc's clipboard
+#[post("/host/clipboard/image")]
+async fn post_host_clipboard_image(
+    mut user: AuthenticatedUser,
+    Query(query): Query<GetHostQuery>,
+    mut body: actix_web::web::Payload,
+) -> Result<HttpResponse, actix_web::Error> {
+    use futures::StreamExt;
+
+    const MAX_BYTES: usize = 20_000_000;
+    let mut png = Vec::new();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk?;
+        if png.len() + chunk.len() > MAX_BYTES {
+            return Ok(HttpResponse::PayloadTooLarge().finish());
+        }
+        png.extend_from_slice(&chunk);
+    }
+
+    let host = user.host(HostId(query.host_id)).await?;
+    host.clipboard(&mut user, "POST", "/clipboard/image", &png)
+        .await?;
+
+    Ok(HttpResponse::Ok().finish())
 }
 
 /// Starlight Streams: clipboard sync, sets the pc's clipboard (the text as body)
@@ -270,7 +333,8 @@ async fn post_host_clipboard(
     text: String,
 ) -> Result<HttpResponse, AppError> {
     let host = user.host(HostId(query.host_id)).await?;
-    host.clipboard(&mut user, Some(text)).await?;
+    host.clipboard(&mut user, "POST", "/clipboard", text.as_bytes())
+        .await?;
 
     Ok(HttpResponse::Ok().finish())
 }

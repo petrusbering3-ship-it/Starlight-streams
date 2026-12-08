@@ -511,12 +511,15 @@ impl Host {
         Ok(cache.get(&self.id.0).cloned().unwrap_or_default())
     }
 
-    /// Starlight Streams: clipboard sync. The pc's clipboard text (text None), or sets it (Some)
+    /// Starlight Streams: clipboard sync, passed to the power agent ("/clipboard", "/clipboard/image",
+    /// "/clipboard/state"; GET reads, POST sets with the body)
     pub async fn clipboard(
         &self,
         user: &mut AuthenticatedUser,
-        text: Option<String>,
-    ) -> Result<String, AppError> {
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<Vec<u8>, AppError> {
         self.can_use(user).await?;
 
         let app = self.app.access()?;
@@ -524,20 +527,15 @@ impl Host {
         let config = &app.config.moonlight;
         let token = config.power_agent_token.as_deref().unwrap_or_default();
 
-        let (method, body) = match &text {
-            Some(text) => ("POST", text.as_bytes()),
-            None => ("GET", &[][..]),
-        };
-        let answer = agent_request_with_body(
+        agent_request_with_body(
             &storage.address,
             config.power_agent_port,
             token,
             method,
-            "/clipboard",
+            path,
             body,
         )
-        .await?;
-        Ok(String::from_utf8_lossy(&answer).into_owned())
+        .await
     }
 
     /// Starlight Streams: a connection to the power agent for the microphone (raw sound, see

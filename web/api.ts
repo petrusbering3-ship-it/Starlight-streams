@@ -91,6 +91,7 @@ export type ApiFetchInit = {
         | { sdp?: string }
         | { trickleIceSdpFrag?: string }
         | { text?: string }
+        | { blob?: Blob }
     )
 
 export function isDetailedHost(host: UndetailedHost | DetailedHost): host is DetailedHost {
@@ -137,6 +138,9 @@ function buildRequest(api: Api, endpoint: string, method: string, init?: ApiFetc
         } else if ("text" in init) {
             headers["Content-Type"] = "text/plain; charset=utf-8"
             body = init.text
+        } else if ("blob" in init && init.blob) {
+            headers["Content-Type"] = init.blob.type || "application/octet-stream"
+            body = init.blob
         }
     }
 
