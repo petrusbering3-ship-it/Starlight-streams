@@ -64,9 +64,13 @@ export class PcNotifications {
         }
         this.busy = true
         try {
-            const list: PcNotification[] = await fetchApi(this.api, "/host/notifications", "GET", {
+            const list: PcNotification[] | { error: string } = await fetchApi(this.api, "/host/notifications", "GET", {
                 query: { host_id: this.hostId },
             })
+            if (!Array.isArray(list)) {
+                console.warn("PC notifications:", list.error)
+                return
+            }
             const newest = Math.max(0, ...list.map(notification => notification.id))
             if (this.lastId == null) {
                 // first look: what's already there isn't new

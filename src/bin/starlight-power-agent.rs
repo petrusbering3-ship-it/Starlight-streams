@@ -694,9 +694,11 @@ fn start_helper_in_user_session(displays_file: &std::path::Path) -> bool {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE},
         System::{
+            Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
             Threading::{
-                CREATE_NO_WINDOW, CreateProcessAsUserW, PROCESS_INFORMATION, STARTUPINFOW,
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+                PROCESS_INFORMATION, STARTUPINFOW,
             },
         },
     };
@@ -727,6 +729,10 @@ fn start_helper_in_user_session(displays_file: &std::path::Path) -> bool {
         startup.lpDesktop = desktop.as_mut_ptr();
         let mut process: PROCESS_INFORMATION = std::mem::zeroed();
 
+        // The user's own settings (their folders: LOCALAPPDATA, ...), not this service's
+        let mut environment: *mut std::ffi::c_void = std::ptr::null_mut();
+        let has_environment = CreateEnvironmentBlock(&mut environment, token, 0) != 0;
+
         let started = CreateProcessAsUserW(
             token,
             std::ptr::null(),
@@ -734,13 +740,20 @@ fn start_helper_in_user_session(displays_file: &std::path::Path) -> bool {
             std::ptr::null(),
             std::ptr::null(),
             0,
-            CREATE_NO_WINDOW,
-            std::ptr::null(),
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            if has_environment {
+                environment
+            } else {
+                std::ptr::null()
+            },
             std::ptr::null(),
             &startup,
             &mut process,
         ) != 0;
 
+        if has_environment {
+            DestroyEnvironmentBlock(environment);
+        }
         if started {
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
@@ -1310,22 +1323,31 @@ mod notifications {
 
     use rusqlite::{Connection, OpenFlags, types::ValueRef};
 
+    /// The list, or {"error": "..."} (open /api/host/notifications?host_id=1 to see it)
     pub fn latest() -> String {
-        read().unwrap_or_else(|| "[]".to_string())
+        read().unwrap_or_else(|error| serde_json::json!({ "error": error }).to_string())
     }
 
-    fn read() -> Option<String> {
-        let path = std::path::Path::new(&std::env::var_os("LOCALAPPDATA")?)
-            .join(r"Microsoft\Windows\Notifications\wpndatabase.db");
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        db.busy_timeout(Duration::from_millis(500)).ok()?;
+    fn read() -> Result<String, String> {
+        // (the user's own: the helper is started with the user's environment)
+        let local = std::env::var_os("LOCALAPPDATA").ok_or("no LOCALAPPDATA")?;
+        let path =
+            std::path::Path::new(&local).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
+        // (not read only: Windows keeps it in WAL mode, which readers may need to write to)
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+        db.busy_timeout(Duration::from_millis(500))
+            .map_err(|error| error.to_string())?;
         let mut query = db
             .prepare(
                 "SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n \
                  JOIN NotificationHandler h ON h.RecordId = n.HandlerId \
                  WHERE n.Type = 'toast' ORDER BY n.Id DESC LIMIT 20",
             )
-            .ok()?;
+            .map_err(|error| error.to_string())?;
         let rows = query
             .query_map([], |row| {
                 let text = |value: ValueRef| match value {
@@ -1340,7 +1362,7 @@ mod notifications {
                     text(row.get_ref(2)?),
                 ))
             })
-            .ok()?;
+            .map_err(|error| error.to_string())?;
 
         let mut list = Vec::new();
         for (id, app, payload) in rows.flatten() {
@@ -1355,7 +1377,7 @@ mod notifications {
                 "body": rest.join(" "),
             }));
         }
-        serde_json::to_string(&list).ok()
+        serde_json::to_string(&list).map_err(|error| error.to_string())
     }
 }
 
