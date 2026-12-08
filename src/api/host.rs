@@ -325,6 +325,23 @@ async fn post_host_clipboard_image(
     Ok(HttpResponse::Ok().finish())
 }
 
+/// Starlight Streams: the pc's newest notifications (Discord, Steam, ...), for the browser
+#[get("/host/notifications")]
+async fn get_host_notifications(
+    mut user: AuthenticatedUser,
+    Query(query): Query<GetHostQuery>,
+) -> Result<HttpResponse, AppError> {
+    let host = user.host(HostId(query.host_id)).await?;
+    let list = host
+        .clipboard(&mut user, "GET", "/notifications", &[])
+        .await?;
+
+    Ok(HttpResponse::Ok()
+        .content_type("application/json")
+        .insert_header(("Cache-Control", "no-store"))
+        .body(list))
+}
+
 /// Starlight Streams: clipboard sync, sets the pc's clipboard (the text as body)
 #[post("/host/clipboard")]
 async fn post_host_clipboard(

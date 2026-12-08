@@ -87,6 +87,8 @@ cpal = "0.15.3"
 # Clipboard sync: the pc's clipboard (text)
 arboard = { version = "3.4", default-features = false, features = ["image-data"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# PC notifications in the browser: reads Windows' own notification list
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 [lints.clippy]
 too_many_arguments = "allow"

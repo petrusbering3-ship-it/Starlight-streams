@@ -208,12 +208,14 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
     //   GET /clipboard           the text          POST /clipboard        sets the text (body)
     //   GET /clipboard/image     the image (png)   POST /clipboard/image  sets the image (png body)
     //   GET /clipboard/state     "<number that changes with every copy> <text|image|other>"
+    //   GET /notifications       the pc's newest notifications (json)
     let command = match (method, path) {
         ("GET", "/clipboard") => Some(b'G'),
         ("POST", "/clipboard") => Some(b'S'),
         ("GET", "/clipboard/image") => Some(b'g'),
         ("POST", "/clipboard/image") => Some(b's'),
         ("GET", "/clipboard/state") => Some(b'N'),
+        ("GET", "/notifications") => Some(b'T'),
         _ => None,
     };
     if let Some(command) = command {
@@ -1195,7 +1197,8 @@ mod mic {
 // -- Clipboard sync
 
 /// The clipboard of the user's session, for the stream's clipboard sync: text ("G" read, "S" set),
-/// images as png ("g" read, "s" set), and "N": what's on it now (cheap, read every 1.5 s)
+/// images as png ("g" read, "s" set), and "N": what's on it now (cheap, read every 1.5 s).
+/// "T": the pc's newest notifications (see `notifications`)
 #[cfg(windows)]
 mod clipboard {
     use std::{
@@ -1263,6 +1266,10 @@ mod clipboard {
             {
                 continue;
             }
+            if request.first() == Some(&b'T') {
+                let _ = connection.write_all(super::notifications::latest().as_bytes());
+                continue;
+            }
             let Ok(mut clipboard) = arboard::Clipboard::new() else {
                 continue;
             };
@@ -1290,5 +1297,127 @@ mod clipboard {
                 _ => {}
             }
         }
+    }
+}
+
+/// The pc's notifications (Discord, Steam, ...) for the browser: the newest ones in Windows' own
+/// notification list. Read from the file Windows keeps them in, so no permission is needed, and
+/// notifications hidden during a fullscreen game are there too.
+/// JSON: [{"id": 12, "app": "Discord", "title": "...", "body": "..."}], newest first
+#[cfg(windows)]
+mod notifications {
+    use std::time::Duration;
+
+    use rusqlite::{Connection, OpenFlags, types::ValueRef};
+
+    pub fn latest() -> String {
+        read().unwrap_or_else(|| "[]".to_string())
+    }
+
+    fn read() -> Option<String> {
+        let path = std::path::Path::new(&std::env::var_os("LOCALAPPDATA")?)
+            .join(r"Microsoft\Windows\Notifications\wpndatabase.db");
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        db.busy_timeout(Duration::from_millis(500)).ok()?;
+        let mut query = db
+            .prepare(
+                "SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n \
+                 JOIN NotificationHandler h ON h.RecordId = n.HandlerId \
+                 WHERE n.Type = 'toast' ORDER BY n.Id DESC LIMIT 20",
+            )
+            .ok()?;
+        let rows = query
+            .query_map([], |row| {
+                let text = |value: ValueRef| match value {
+                    ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+                        String::from_utf8_lossy(bytes).into_owned()
+                    }
+                    _ => String::new(),
+                };
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    text(row.get_ref(1)?),
+                    text(row.get_ref(2)?),
+                ))
+            })
+            .ok()?;
+
+        let mut list = Vec::new();
+        for (id, app, payload) in rows.flatten() {
+            let texts = super::toast_texts(&payload);
+            let Some((title, rest)) = texts.split_first() else {
+                continue;
+            };
+            list.push(serde_json::json!({
+                "id": id,
+                "app": super::app_name(&app),
+                "title": title,
+                "body": rest.join(" "),
+            }));
+        }
+        serde_json::to_string(&list).ok()
+    }
+}
+
+/// The <text> lines of a Windows notification (its xml), without empty ones
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast_texts(xml: &str) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<text") {
+        rest = &rest[start + 5..];
+        let Some(open_end) = rest.find('>') else {
+            break;
+        };
+        // "<textBox" and the like aren't lines; "<text/>" is empty
+        let tag = &rest[..open_end];
+        if !(tag.is_empty() || tag.starts_with(' ')) || tag.ends_with('/') {
+            continue;
+        }
+        rest = &rest[open_end + 1..];
+        let Some(end) = rest.find("</text>") else {
+            break;
+        };
+        let text = rest[..end]
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+        let text = text.trim();
+        if !text.is_empty() {
+            texts.push(text.to_string());
+        }
+        rest = &rest[end..];
+    }
+    texts
+}
+
+/// A readable app name from Windows' app id ("com.squirrel.Discord.Discord" → "Discord")
+#[cfg_attr(not(windows), allow(dead_code))]
+fn app_name(id: &str) -> String {
+    let id = id.split('!').next().unwrap_or(id);
+    let id = id.split('_').next().unwrap_or(id);
+    let id = id.strip_suffix(".exe").unwrap_or(id);
+    id.rsplit(['.', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(id)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{app_name, toast_texts};
+
+    #[test]
+    fn notification_texts() {
+        let xml = r#"<toast launch="x"><visual><binding template="ToastGeneric"><text hint-maxLines="1">Alex</text><text>gg &amp; &lt;3</text><text/><text>  </text><image src="a.png"/></binding></visual></toast>"#;
+        assert_eq!(toast_texts(xml), vec!["Alex", "gg & <3"]);
+        assert_eq!(app_name("com.squirrel.Discord.Discord"), "Discord");
+        assert_eq!(
+            app_name("Microsoft.WindowsStore_8wekyb3d8bbwe!App"),
+            "WindowsStore"
+        );
+        assert_eq!(app_name(r"C:\Program Files\Steam\steam.exe"), "steam");
     }
 }

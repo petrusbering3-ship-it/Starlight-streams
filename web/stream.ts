@@ -24,6 +24,7 @@ import { ConnectionDot } from "./stream/connection_dot"
 import { SecondScreen } from "./stream/second_screen"
 import { MicSender } from "./stream/mic_sender"
 import { ClipboardSync } from "./stream/clipboard_sync"
+import { askNotificationPermission, notifyAway, PcNotifications } from "./stream/pc_notifications"
 import { LaunchReveal } from "./component/launch_transition"
 import { VideoEnhancer } from "./stream/video/enhancer"
 import { QualityLevel, QualityMonitor, stepDown, stepUp } from "./stream/quality_monitor"
@@ -266,6 +267,7 @@ class ViewerApp implements Component {
         this.secondScreen = new SecondScreen(api, hostId)
         this.micSender = new MicSender(api, hostId)
         this.clipboardSync = new ClipboardSync(api, hostId)
+        this.pcNotifications = new PcNotifications(api, hostId)
         this.displayOverview = new DisplayOverview(api, hostId, () => this.getCurrentDisplay(), (display, name) => {
             // The overview has its own zoom animation
             this.switchDisplay(display, false)
@@ -550,9 +552,15 @@ class ViewerApp implements Component {
             this.freeze = null
             this.connectionInfoModal.setQuiet(false)
             this.connectionInfoModal.showFailure(I.stream.reconnectFailed)
+            if (this.notificationsOn()) {
+                notifyAway(I.stream.notifyLost, I.stream.reconnectFailed, "starlight-stream")
+            }
             return
         }
         const delay = delays[this.reconnectAttempts]
+        if (this.reconnectAttempts == 0 && this.notificationsOn()) {
+            notifyAway(I.stream.notifyLost, I.stream.notifyLostBody, "starlight-stream")
+        }
         this.reconnectAttempts += 1
         this.connectionInfoModal.setQuiet(true)
 
@@ -629,6 +637,14 @@ class ViewerApp implements Component {
             this.micIndicator.mount(document.body)
             if (this.streamSettings.clipboardSync ?? true) {
                 this.clipboardSync.start()
+            }
+            if (this.notificationsOn()) {
+                this.pcNotifications.start()
+                if (!this.everConnected) {
+                    notifyAway(I.stream.notifyReady, I.stream.notifyReadyBody, "starlight-stream")
+                } else if (this.reconnectAttempts > 0) {
+                    notifyAway(I.stream.notifyBack, "", "starlight-stream")
+                }
             }
             if (this.isMicrophoneOn()) {
                 this.startMic()
@@ -718,6 +734,9 @@ class ViewerApp implements Component {
             if (!data.graceful && this.everConnected) {
                 this.reconnect()
             } else if (data.graceful) {
+                if (this.notificationsOn()) {
+                    notifyAway(I.stream.notifyEnded, data.message ?? "", "starlight-stream")
+                }
                 await showMessage(data.message ?? "The stream was gracefully closed!")
 
                 exitStreamPage()
@@ -740,6 +759,9 @@ class ViewerApp implements Component {
 
     onUserInteraction() {
         this.focusInput()
+        if (this.notificationsOn()) {
+            askNotificationPermission()
+        }
 
         this.stream.getVideoRenderer()?.onUserInteraction()
         this.stream.getAudioPlayer()?.onUserInteraction()
@@ -895,6 +917,7 @@ class ViewerApp implements Component {
     private micSender: MicSender
     /// Copy and paste between this device and the pc
     private clipboardSync: ClipboardSync
+    private pcNotifications: PcNotifications
     /// Another display as a small window in a corner
     private secondScreen: SecondScreen
 
@@ -902,6 +925,9 @@ class ViewerApp implements Component {
         return this.secondScreen
     }
 
+    private notificationsOn(): boolean {
+        return this.streamSettings?.notifications ?? true
+    }
     isMicrophoneOn(): boolean {
         // (the sidebar asks before the stream settings exist)
         return !!this.streamSettings?.microphone

@@ -512,7 +512,8 @@ impl Host {
     }
 
     /// Starlight Streams: clipboard sync, passed to the power agent ("/clipboard", "/clipboard/image",
-    /// "/clipboard/state"; GET reads, POST sets with the body)
+    /// "/clipboard/state"; GET reads, POST sets with the body). Also the pc's notifications
+    /// ("/notifications")
     pub async fn clipboard(
         &self,
         user: &mut AuthenticatedUser,

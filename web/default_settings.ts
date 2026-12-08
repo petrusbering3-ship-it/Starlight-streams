@@ -49,7 +49,8 @@ const trueDefaultSettings: Settings =
     // possible values: "standard", "old"
     "hdr": false,
     "useSelectElementPolyfill": false,
-    "clipboardSync": true
+    "clipboardSync": true,
+    "notifications": true
 }
 
 export default trueDefaultSettings as Settings
