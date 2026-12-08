@@ -10,6 +10,7 @@ import { DEFAULT_DISPLAY_COUNT, getCachedDisplays, getLastStream, getPreferredDi
 import { button, el, icon, starIcon } from "../../icons"
 import { confirmDialog, openSlModal } from "../sl_modal"
 import { launchTransition } from "../launch_transition"
+import { askNotificationPermissionOnStart } from "../../stream/pc_notifications"
 
 // Starlight Streams: one PC on the home page (design/screens/S-Home): a row in the PC index on
 // the left, and the detail with the display table on the right when it's selected.
@@ -505,6 +506,8 @@ export class Host implements Component {
         }
         this.poweringOn = true
 
+        // (right away: the browser only asks just after a click)
+        askNotificationPermissionOnStart()
         setPreferredDisplay(this.hostId, display)
         const button = this.streamButtons[display - 1]
         button.classList.add("is-loading")

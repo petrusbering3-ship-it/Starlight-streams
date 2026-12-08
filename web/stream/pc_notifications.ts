@@ -21,6 +21,19 @@ export function askNotificationPermission() {
     }
 }
 
+/// On the Stream button: asked there (not in fullscreen), so the browser shows the question.
+/// Not when "Notifications" is turned off in the settings
+export function askNotificationPermissionOnStart() {
+    try {
+        if (JSON.parse(localStorage.getItem("mlSettings") ?? "{}")?.notifications === false) {
+            return
+        }
+    } catch {
+        // storage might be unavailable
+    }
+    askNotificationPermission()
+}
+
 /// A notification on this device, only while you're not looking at the stream
 export function notifyAway(title: string, body: string, tag?: string) {
     if (!away() || !("Notification" in window) || Notification.permission != "granted") {

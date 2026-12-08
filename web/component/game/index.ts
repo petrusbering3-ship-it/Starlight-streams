@@ -8,6 +8,7 @@ import { APP_NO_IMAGE } from "../../resources/index"
 import { buildUrl } from "../../config_"
 import { button, el } from "../../icons"
 import { launchTransition } from "../launch_transition"
+import { askNotificationPermissionOnStart } from "../../stream/pc_notifications"
 
 export type GameCache = App & { activeApp: number | null }
 
@@ -161,6 +162,7 @@ export class Game implements Component {
         }
     }
     private async startStream() {
+        askNotificationPermissionOnStart()
         // Starlight Streams: remembered for "Power On & Play"
         try {
             localStorage.setItem(`starlight-last-app-${this.getHostId()}`, `${this.getAppId()}`)
