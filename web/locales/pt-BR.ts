@@ -126,6 +126,8 @@ export const ptBR: Translations = {
         rootNotFound: "elemento raiz não encontrado",
     },
     settings: {
+        clipboardSync: "Clipboard sync",
+        clipboardSyncHelp: "Copy on the PC, paste here, and the other way round (text). The browser asks once to see the clipboard.",
         maxPerformance: "Max performance",
         no4k: "This device can't play 4K video.",
         screenMaxFps: (fps: number) => `Your screen shows ${fps} fps at most.`,

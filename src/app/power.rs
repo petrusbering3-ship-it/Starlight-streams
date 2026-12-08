@@ -454,6 +454,18 @@ pub async fn agent_request_bytes(
     method: &str,
     path: &str,
 ) -> Result<Vec<u8>, AppError> {
+    agent_request_with_body(host_address, port, token, method, path, &[]).await
+}
+
+/// Like agent_request_bytes, with a body (clipboard sync: the text to set)
+pub async fn agent_request_with_body(
+    host_address: &str,
+    port: u16,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Vec<u8>, AppError> {
     let address = if host_address.contains(':') && !host_address.starts_with('[') {
         format!("[{host_address}]:{port}")
     } else {
@@ -461,12 +473,14 @@ pub async fn agent_request_bytes(
     };
 
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
     );
 
     let response = timeout(Duration::from_secs(5), async {
         let mut stream = TcpStream::connect(&address).await?;
         stream.write_all(request.as_bytes()).await?;
+        stream.write_all(body).await?;
 
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await?;

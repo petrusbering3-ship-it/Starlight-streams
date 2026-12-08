@@ -23,6 +23,7 @@ import { getDeviceCaps } from "./stream/device_caps"
 import { ConnectionDot } from "./stream/connection_dot"
 import { SecondScreen } from "./stream/second_screen"
 import { MicSender } from "./stream/mic_sender"
+import { ClipboardSync } from "./stream/clipboard_sync"
 import { LaunchReveal } from "./component/launch_transition"
 import { VideoEnhancer } from "./stream/video/enhancer"
 import { QualityLevel, QualityMonitor, stepDown, stepUp } from "./stream/quality_monitor"
@@ -264,6 +265,7 @@ class ViewerApp implements Component {
         this.displaySwitcher = new DisplaySwitcher(hostId)
         this.secondScreen = new SecondScreen(api, hostId)
         this.micSender = new MicSender(api, hostId)
+        this.clipboardSync = new ClipboardSync(api, hostId)
         this.displayOverview = new DisplayOverview(api, hostId, () => this.getCurrentDisplay(), (display, name) => {
             // The overview has its own zoom animation
             this.switchDisplay(display, false)
@@ -625,6 +627,9 @@ class ViewerApp implements Component {
             this.connectionDot.mount(document.body)
             // A new stream: the microphone starts unmuted (as set)
             this.micIndicator.mount(document.body)
+            if (this.streamSettings.clipboardSync ?? true) {
+                this.clipboardSync.start()
+            }
             if (this.isMicrophoneOn()) {
                 this.startMic()
             }
@@ -888,6 +893,8 @@ class ViewerApp implements Component {
     private micIndicator = new MicIndicator()
     /// Starlight Mic: this device's microphone to "Starlight Mic" on the pc
     private micSender: MicSender
+    /// Copy and paste between this device and the pc
+    private clipboardSync: ClipboardSync
     /// Another display as a small window in a corner
     private secondScreen: SecondScreen
 

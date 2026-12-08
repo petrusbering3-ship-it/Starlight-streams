@@ -247,6 +247,34 @@ struct DisplayThumbnailQuery {
     index: u32,
 }
 
+/// Starlight Streams: clipboard sync, the pc's clipboard text
+#[get("/host/clipboard")]
+async fn get_host_clipboard(
+    mut user: AuthenticatedUser,
+    Query(query): Query<GetHostQuery>,
+) -> Result<HttpResponse, AppError> {
+    let host = user.host(HostId(query.host_id)).await?;
+    let text = host.clipboard(&mut user, None).await?;
+
+    Ok(HttpResponse::Ok()
+        .content_type("text/plain; charset=utf-8")
+        .insert_header(("Cache-Control", "no-store"))
+        .body(text))
+}
+
+/// Starlight Streams: clipboard sync, sets the pc's clipboard (the text as body)
+#[post("/host/clipboard")]
+async fn post_host_clipboard(
+    mut user: AuthenticatedUser,
+    Query(query): Query<GetHostQuery>,
+    text: String,
+) -> Result<HttpResponse, AppError> {
+    let host = user.host(HostId(query.host_id)).await?;
+    host.clipboard(&mut user, Some(text)).await?;
+
+    Ok(HttpResponse::Ok().finish())
+}
+
 /// Starlight Streams: the microphone. The browser sends raw sound (16 bit, 48 kHz, mono) over a web
 /// socket; it goes straight on to the power agent, which plays it into "Starlight Mic" on the pc.
 #[get("/host/mic")]

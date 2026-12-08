@@ -15,7 +15,7 @@
 #![windows_subsystem = "windows"]
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
     process::Command,
@@ -35,6 +35,10 @@ const STARLIGHT_VERSION: &str = match option_env!("STARLIGHT_VERSION") {
 const DISPLAYS_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
 /// Starlight Mic: the copy in the user's session takes the microphone's sound here (local only)
 const MIC_PORT: u16 = 47901;
+/// Clipboard sync: the copy in the user's session reads and writes the clipboard here (local only)
+const CLIPBOARD_PORT: u16 = 47902;
+/// Larger text is not synced
+const CLIPBOARD_MAX_BYTES: usize = 1_000_000;
 
 #[cfg(windows)]
 fn default_displays_file() -> PathBuf {
@@ -173,15 +177,18 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
     reader.read_line(&mut request_line)?;
 
     let mut authorization = String::new();
+    let mut content_length = 0usize;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("authorization")
-        {
-            authorization = value.trim().to_string();
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("authorization") {
+                authorization = value.trim().to_string();
+            } else if name.trim().eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
         }
     }
 
@@ -196,6 +203,30 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
         authorization.as_bytes(),
         format!("Bearer {token}").as_bytes(),
     );
+
+    // Clipboard sync: read (GET) or set (POST, the text as body) the pc's clipboard. The copy in the
+    // user's session does it (the clipboard belongs to the user's session)
+    if path == "/clipboard" && (method == "GET" || method == "POST") {
+        if !authorized {
+            return respond(&mut stream, "401 Unauthorized", "");
+        }
+        if content_length > CLIPBOARD_MAX_BYTES {
+            return respond(&mut stream, "413 Payload Too Large", "");
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body)?;
+        ensure_helper(displays_file);
+        let Ok(mut helper) = TcpStream::connect(("127.0.0.1", CLIPBOARD_PORT)) else {
+            return respond(&mut stream, "503 Service Unavailable", "");
+        };
+        helper.set_read_timeout(Some(Duration::from_secs(3)))?;
+        helper.write_all(if method == "GET" { b"G" } else { b"S" })?;
+        helper.write_all(&body)?;
+        helper.shutdown(std::net::Shutdown::Write)?;
+        let mut text = Vec::new();
+        helper.read_to_end(&mut text)?;
+        return respond(&mut stream, "200 OK", &String::from_utf8_lossy(&text));
+    }
 
     // Starlight Mic: the browser's microphone, raw sound until the connection closes. The copy in the
     // user's session plays it (it can use the user's audio devices)
@@ -536,6 +567,8 @@ fn write_displays_forever(path: &PathBuf) -> ! {
 
     #[cfg(windows)]
     thread::spawn(mic::serve);
+    #[cfg(windows)]
+    thread::spawn(clipboard::serve);
 
     let activity = activity_file(path);
     let heartbeat = helper_heartbeat_file(path);
@@ -1141,5 +1174,47 @@ mod mic {
         .ok()?;
         stream.play().ok()?;
         Some(stream)
+    }
+}
+
+// -- Clipboard sync
+
+/// Reads ("G") or sets ("S" + text) the clipboard of the user's session, for the stream's clipboard sync
+#[cfg(windows)]
+mod clipboard {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::Duration,
+    };
+
+    pub fn serve() {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", super::CLIPBOARD_PORT)) else {
+            return;
+        };
+        for mut connection in listener.incoming().flatten() {
+            let _ = connection.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut request = Vec::new();
+            if Read::by_ref(&mut connection)
+                .take(super::CLIPBOARD_MAX_BYTES as u64 + 1)
+                .read_to_end(&mut request)
+                .is_err()
+            {
+                continue;
+            }
+            let Ok(mut clipboard) = arboard::Clipboard::new() else {
+                continue;
+            };
+            match request.split_first() {
+                Some((b'G', _)) => {
+                    let text = clipboard.get_text().unwrap_or_default();
+                    let _ = connection.write_all(text.as_bytes());
+                }
+                Some((b'S', text)) => {
+                    let _ = clipboard.set_text(String::from_utf8_lossy(text).into_owned());
+                }
+                _ => {}
+            }
+        }
     }
 }

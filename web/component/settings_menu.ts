@@ -40,6 +40,8 @@ export type Settings = {
     toggleFullscreenWithKeybind: boolean
     hdr: boolean
     useSelectElementPolyfill: boolean
+    /// Starlight Streams: copy and paste between this device and the pc (text)
+    clipboardSync: boolean
 }
 
 export type StreamCodec = "h264" | "auto" | "h265" | "av1"
@@ -351,6 +353,7 @@ export class StreamSettingsComponent implements Component {
             { value: "webrtc", name: "WebRTC", disabled: !this.permissions.allow_transport_webrtc },
             { value: "websocket", name: i.webSocket, disabled: !this.permissions.allow_transport_websockets },
         ], () => this.state.dataTransport, value => this.state.dataTransport = value as TransportType)
+        this.switchRow(other, i.clipboardSync, i.clipboardSyncHelp, () => this.state.clipboardSync, value => this.state.clipboardSync = value)
         this.switchRow(other, i.enterFullscreenOnStreamStart, null, () => this.state.enterFullscreenOnStreamStart, value => this.state.enterFullscreenOnStreamStart = value)
         this.switchRow(other, i.toggleFullscreenWithKeybind, null, () => this.state.toggleFullscreenWithKeybind, value => this.state.toggleFullscreenWithKeybind = value)
         const edgeRow = this.stackRow(other, i.sidebarEdge)

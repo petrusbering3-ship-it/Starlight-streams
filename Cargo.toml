@@ -83,6 +83,8 @@ windows-sys = { version = "0.61.2", features = [
 jpeg-encoder = "0.7.1"
 # Starlight Mic: plays the browser's microphone into the virtual audio cable
 cpal = "0.15.3"
+# Clipboard sync: the pc's clipboard (text)
+arboard = { version = "3.4", default-features = false }
 
 [lints.clippy]
 too_many_arguments = "allow"

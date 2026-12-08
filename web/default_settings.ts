@@ -48,7 +48,8 @@ const trueDefaultSettings: Settings =
     "toggleFullscreenWithKeybind": false,
     // possible values: "standard", "old"
     "hdr": false,
-    "useSelectElementPolyfill": false
+    "useSelectElementPolyfill": false,
+    "clipboardSync": true
 }
 
 export default trueDefaultSettings as Settings

@@ -21,7 +21,8 @@ use crate::app::{
     guest::guest_expiry,
     power::{
         HostSessionGuard, PowerCommand, StreamActivityGuard, agent_open_stream, agent_request,
-        agent_request_bytes, send_magic_packet, send_power_command, wait_for_previous_session,
+        agent_request_bytes, agent_request_with_body, send_magic_packet, send_power_command,
+        wait_for_previous_session,
     },
     storage::{StorageHost, StorageHostModify, StorageHostPairInfo},
     user::{AuthenticatedUser, RoleType, UserId},
@@ -508,6 +509,35 @@ impl Host {
         }
 
         Ok(cache.get(&self.id.0).cloned().unwrap_or_default())
+    }
+
+    /// Starlight Streams: clipboard sync. The pc's clipboard text (text None), or sets it (Some)
+    pub async fn clipboard(
+        &self,
+        user: &mut AuthenticatedUser,
+        text: Option<String>,
+    ) -> Result<String, AppError> {
+        self.can_use(user).await?;
+
+        let app = self.app.access()?;
+        let storage = self.storage_host(&app).await?;
+        let config = &app.config.moonlight;
+        let token = config.power_agent_token.as_deref().unwrap_or_default();
+
+        let (method, body) = match &text {
+            Some(text) => ("POST", text.as_bytes()),
+            None => ("GET", &[][..]),
+        };
+        let answer = agent_request_with_body(
+            &storage.address,
+            config.power_agent_port,
+            token,
+            method,
+            "/clipboard",
+            body,
+        )
+        .await?;
+        Ok(String::from_utf8_lossy(&answer).into_owned())
     }
 
     /// Starlight Streams: a connection to the power agent for the microphone (raw sound, see
