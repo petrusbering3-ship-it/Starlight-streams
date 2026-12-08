@@ -378,6 +378,11 @@ class ViewerApp implements Component {
         document.addEventListener("visibilitychange", () => {
             if (document.visibilityState !== "visible") {
                 this.stream.getInput().raiseAllKeys()
+                // Starlight Mic is off while you're on another tab (the browser's recording dot goes away)
+                this.micSender.stop()
+                this.updateMicIndicator()
+            } else if (this.isMicrophoneOn() && this.everConnected) {
+                this.startMic()
             }
         })
 
@@ -933,6 +938,10 @@ class ViewerApp implements Component {
         return !!this.streamSettings?.microphone
     }
     private startMic() {
+        if (document.visibilityState !== "visible") {
+            // on another tab: starts when you come back
+            return
+        }
         this.micSender.setMuted(this.micMuted)
         this.micSender.start().catch(() => showNotification(I.stream.micBlocked))
         this.micSender.onUserInteraction()

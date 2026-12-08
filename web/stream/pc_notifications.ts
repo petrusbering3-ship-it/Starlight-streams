@@ -34,9 +34,47 @@ export function askNotificationPermissionOnStart() {
     askNotificationPermission()
 }
 
+// The tab's title flashes "(2) Discord · Alex" until you're back (works even where notifications
+// are blocked, e.g. by a school's settings)
+let unread = 0
+let latest = ""
+let savedTitle = ""
+let flashTimer: number | null = null
+
+function flashTitle(text: string) {
+    unread += 1
+    latest = text
+    if (flashTimer == null) {
+        savedTitle = document.title
+        let showing = false
+        const flash = () => {
+            showing = !showing
+            document.title = showing ? `(${unread}) ${latest}` : savedTitle
+        }
+        flash()
+        flashTimer = window.setInterval(flash, 1000)
+    }
+}
+
+function stopFlashing() {
+    if (flashTimer == null || away()) {
+        return
+    }
+    window.clearInterval(flashTimer)
+    flashTimer = null
+    unread = 0
+    document.title = savedTitle
+}
+document.addEventListener("visibilitychange", stopFlashing)
+window.addEventListener("focus", stopFlashing)
+
 /// A notification on this device, only while you're not looking at the stream
 export function notifyAway(title: string, body: string, tag?: string) {
-    if (!away() || !("Notification" in window) || Notification.permission != "granted") {
+    if (!away()) {
+        return
+    }
+    flashTitle(title)
+    if (!("Notification" in window) || Notification.permission != "granted") {
         return
     }
     try {
