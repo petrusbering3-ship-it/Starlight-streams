@@ -1,6 +1,7 @@
 use std::{
     fmt::{Debug, Formatter},
     sync::Arc,
+    time::Duration,
 };
 
 use crate::api::bindings::{self, DetailedHost, HostOwner, HostState, PairStatus, UndetailedHost};
@@ -15,9 +16,11 @@ use moonlight_common::{
         server_info::ServerInfoResponse,
     },
 };
+use tracing::info;
 
 use crate::app::{
     AppError, AppInner, AppRef, RequestClient,
+    discover::scan_networks,
     guest::guest_expiry,
     power::{
         HostSessionGuard, PowerCommand, StreamActivityGuard, agent_open_stream, agent_request,
@@ -241,17 +244,80 @@ impl Host {
             return Ok(Some(cache.clone()));
         }
 
-        self.use_request_client(app, user, async |this, host| {
-            let info = match this.is_offline(host.server_info().await) {
-                Ok(Some(value)) => value,
-                err => return err,
+        for attempt in 0..2 {
+            let result = self
+                .use_request_client(app, user, async |this, host| {
+                    let info = match this.is_offline(host.server_info().await) {
+                        Ok(Some(value)) => value,
+                        err => return err,
+                    };
+
+                    this.cache_host_info = Some((user_id, info.clone()));
+
+                    Ok(Some(info))
+                })
+                .await?;
+
+            // Not at its address: it may have moved. Asked again at the new address
+            if attempt == 0 && matches!(result, Ok(None)) && self.find_moved(app, user).await? {
+                continue;
+            }
+            return result;
+        }
+        Ok(None)
+    }
+
+    /// Starlight Streams: the pc may have a new address, e.g. after moving its cable from the Pi to
+    /// a switch or the router (or back). Looks for it by name on the Pi's networks and saves the
+    /// new address. At most every 2 minutes per pc (a pc that is off isn't found either).
+    async fn find_moved(
+        &mut self,
+        app: &AppInner,
+        user: &mut AuthenticatedUser,
+    ) -> Result<bool, AppError> {
+        static LAST_SEARCH: std::sync::LazyLock<
+            std::sync::Mutex<std::collections::HashMap<u32, std::time::Instant>>,
+        > = std::sync::LazyLock::new(Default::default);
+        {
+            let Ok(mut last) = LAST_SEARCH.lock() else {
+                return Ok(false);
             };
+            if last
+                .get(&self.id.0)
+                .is_some_and(|time| time.elapsed() < Duration::from_secs(120))
+            {
+                return Ok(false);
+            }
+            last.insert(self.id.0, std::time::Instant::now());
+        }
 
-            this.cache_host_info = Some((user_id, info.clone()));
+        let storage = self.storage_host(app).await?;
+        if storage.cache.name.is_empty() {
+            return Ok(false);
+        }
+        let unique_id = user.host_unique_id().await?;
+        let moved = scan_networks(unique_id, storage.http_port)
+            .await
+            .into_iter()
+            .find(|(address, info)| {
+                info.host_name == storage.cache.name && *address != storage.address
+            });
+        let Some((address, _)) = moved else {
+            return Ok(false);
+        };
 
-            Ok(Some(info))
-        })
-        .await?
+        info!("{} moved to {address}", storage.cache.name);
+        app.storage
+            .modify_host(
+                self.id,
+                StorageHostModify {
+                    address: Some(address),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        self.cache_storage = None;
+        Ok(true)
     }
 
     pub async fn undetailed_host(

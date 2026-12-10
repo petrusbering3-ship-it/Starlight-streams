@@ -46,6 +46,68 @@ net.core.netdev_max_backlog = 5000"
 }
 tune_network
 
+# The Pi's network cable may go straight to the gaming PC, or to a switch or the router:
+# - something gives the Pi an address (a router, or a switch with the router on it): an ordinary
+#   home network connection (starlight-lan), the pc is found on it
+# - nothing answers (the PC straight on the cable, or a switch with only the Pi and the PC): the
+#   cable trick, the Pi gives the PC an address (starlight-pc)
+# Never the cable trick when something answers: handing out addresses on a home network breaks it.
+# Only on Pis set up with the cable trick; checked every run (changes nothing when already set).
+smart_cable() {
+    command -v nmcli >/dev/null || return 0
+    nmcli -t -f NAME connection show 2>/dev/null | grep -qx starlight-pc || return 0
+
+    if ! nmcli -t -f NAME connection show 2>/dev/null | grep -qx starlight-lan; then
+        nmcli connection add type ethernet ifname eth0 con-name starlight-lan \
+            ipv4.method auto ipv4.dhcp-timeout 30 ipv4.may-fail no ipv6.method auto \
+            connection.autoconnect yes connection.autoconnect-priority 200 >/dev/null 2>&1 || return 0
+    fi
+    # The cable trick only from the watcher below, after nothing answered
+    if [ "$(nmcli -g connection.autoconnect connection show starlight-pc 2>/dev/null)" != "no" ]; then
+        nmcli connection modify starlight-pc connection.autoconnect no >/dev/null 2>&1 || true
+    fi
+
+    local watcher='#!/usr/bin/env bash
+# Starlight Streams: the cable trick only when nothing on the network cable gives the Pi an
+# address (see smart_cable in update-pi.sh). Looks every 5 s.
+waited=0
+while sleep 5; do
+    if [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ] \
+        && [ "$(nmcli -g GENERAL.STATE device show eth0 2>/dev/null | cut -d" " -f1)" != 100 ]; then
+        waited=$((waited + 5))
+        if [ "$waited" -ge 20 ]; then
+            # Asked once more (up to 30 s): a router or switch to the router answers
+            if ! nmcli --wait 40 connection up starlight-lan >/dev/null 2>&1; then
+                nmcli connection up starlight-pc >/dev/null 2>&1
+            fi
+            waited=0
+        fi
+    else
+        waited=0
+    fi
+done'
+    if [ "$(cat "$DEST/cable-watch.sh" 2>/dev/null)" != "$watcher" ]; then
+        echo "$watcher" > "$DEST/cable-watch.sh"
+        chmod +x "$DEST/cable-watch.sh"
+        cat > /etc/systemd/system/starlight-cable.service <<UNIT
+[Unit]
+Description=Starlight Streams: the cable trick only when the cable goes to the gaming PC
+After=NetworkManager.service
+
+[Service]
+ExecStart=$DEST/cable-watch.sh
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+        systemctl daemon-reload
+        systemctl enable starlight-cable.service >/dev/null 2>&1 || true
+        systemctl restart starlight-cable.service >/dev/null 2>&1 || true
+    fi
+}
+smart_cable
+
 if [ "$1" = "--register" ]; then
     cat > /etc/systemd/system/starlight-streams-update.service <<UNIT
 [Unit]

@@ -92,6 +92,8 @@ if [[ "$CABLE" =~ ^[JjYy] ]]; then
             ipv4.method shared ipv4.addresses 192.168.50.1/24 ipv6.method disabled \
             connection.autoconnect yes connection.autoconnect-priority 100 >/dev/null
         nmcli connection up starlight-pc >/dev/null 2>&1 || echo "Sæt kablet i, så forbinder den af sig selv."
+        # The cable may also go to a switch or the router later: the Pi works out which (update-pi.sh)
+        "$DEST/update-pi.sh" --register
     fi
 fi
 
