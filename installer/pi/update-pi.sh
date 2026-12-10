@@ -66,6 +66,16 @@ smart_cable() {
     if [ "$(nmcli -g connection.autoconnect connection show starlight-pc 2>/dev/null)" != "no" ]; then
         nmcli connection modify starlight-pc connection.autoconnect no >/dev/null 2>&1 || true
     fi
+    # Once: the cable trick may be on from before while the cable now goes to a switch or the router.
+    # Asked again (up to 30 s without network on the cable), never during a stream
+    if [ ! -f "$DEST/cable-checked" ] \
+        && ! { [ -n "$(find "$DEST/streams.txt" -mmin -3 2>/dev/null)" ] && [ "$(cat "$DEST/streams.txt")" -gt 0 ]; }; then
+        if nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null | grep -qx "starlight-pc:eth0"; then
+            nmcli --wait 40 connection up starlight-lan >/dev/null 2>&1 \
+                || nmcli connection up starlight-pc >/dev/null 2>&1 || true
+        fi
+        touch "$DEST/cable-checked"
+    fi
 
     local watcher='#!/usr/bin/env bash
 # Starlight Streams: the cable trick only when nothing on the network cable gives the Pi an
