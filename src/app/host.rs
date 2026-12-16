@@ -258,8 +258,9 @@ impl Host {
                 })
                 .await?;
 
-            // Not at its address: it may have moved. Asked again at the new address
-            if attempt == 0 && matches!(result, Ok(None)) && self.find_moved(app, user).await? {
+            // Not at its address (offline, or the address no longer works at all, e.g. "network
+            // unreachable" after the cable moved): it may have moved. Asked again at the new address
+            if attempt == 0 && !matches!(result, Ok(Some(_))) && self.find_moved(app, user).await? {
                 continue;
             }
             return result;
@@ -367,11 +368,14 @@ impl Host {
 
         let app = self.app.access()?;
 
+        let owner = self
+            .owner_info(user, &self.storage_host(&app).await?)
+            .await?;
+
+        let info = self.host_info(&app, user).await;
+        // (after: it may have found the pc at a new address)
         let storage = self.storage_host(&app).await?;
-
-        let owner = self.owner_info(user, &storage).await?;
-
-        match self.host_info(&app, user).await {
+        match info {
             Ok(Some(info)) => Ok(DetailedHost {
                 host_id: self.id.0,
                 owner,
