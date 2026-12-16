@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # Shown in Starlight Streams and compared with the latest release for the Update button
+  STARLIGHT_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v2.0.{0}', github.run_number) }}
+
 jobs:
   check-scripts:
     name: Check installer scripts
@@ -35,9 +39,9 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-  build:
-    name: Build Windows installers
-    needs: check-scripts
+  # The builds run at the same time on separate machines; "release" packages and publishes them
+  web:
+    name: Build web page
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -46,6 +50,32 @@ jobs:
         with:
           node-version: 26
           cache: npm
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: web
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install Wasm-Bindgen
+        run: cargo binstall --no-confirm --force wasm-bindgen-cli@0.2.128
+
+      - name: Build
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-web
+          path: dist
+
+  windows:
+    name: Build Windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
 
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
@@ -58,28 +88,81 @@ jobs:
       - name: Install MinGW
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
 
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-x86_64-pc-windows-gnu
+          path: |
+            target/x86_64-pc-windows-gnu/release/web-server.exe
+            target/x86_64-pc-windows-gnu/release/starlight-power-agent.exe
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          # The Raspberry Pi server (64-bit Linux on ARM)
+          - target: aarch64-unknown-linux-gnu
+            bin: web-server
+          # Linux gaming PCs: static (musl) builds run on every distro (Ubuntu, Debian, Kali, Arch, Fedora, ...)
+          - target: x86_64-unknown-linux-musl
+            bin: starlight-power-agent
+          - target: aarch64-unknown-linux-musl
+            bin: starlight-power-agent
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cross-${{ matrix.target }}
+
       - name: Install cargo-binstall
         uses: cargo-bins/cargo-binstall@main
-      - name: Install Wasm-Bindgen
-        run: cargo binstall --no-confirm --force wasm-bindgen-cli@0.2.128
-      # Builds the Raspberry Pi version (64-bit Linux on ARM)
       - name: Install Cross
         run: |
           cargo binstall --no-confirm --force cross
-          rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          rustup target add ${{ matrix.target }}
 
       - name: Build
-        env:
-          # Shown in Starlight Streams and compared with the latest release for the Update button
-          STARLIGHT_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v2.0.{0}', github.run_number) }}
-        run: |
-          cargo build --release --target x86_64-pc-windows-gnu
-          cross build --release --target aarch64-unknown-linux-gnu --bin web-server
-          # Linux gaming PCs: static (musl) builds run on every distro (Ubuntu, Debian, Kali, Arch, Fedora, ...)
-          cross build --release --target x86_64-unknown-linux-musl --bin starlight-power-agent
-          cross build --release --target aarch64-unknown-linux-musl --bin starlight-power-agent
-          npm ci
-          npm run build
+        run: cross build --release --target ${{ matrix.target }} --bin ${{ matrix.bin }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+
+  release:
+    name: Package and publish
+    needs: [check-scripts, web, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Back where the builds put them (the package step below reads them from there)
+      - uses: actions/download-artifact@v7
+        with:
+          name: build-web
+          path: dist
+      - uses: actions/download-artifact@v7
+        with:
+          name: build-x86_64-pc-windows-gnu
+          path: target/x86_64-pc-windows-gnu/release
+      - uses: actions/download-artifact@v7
+        with:
+          name: build-aarch64-unknown-linux-gnu
+          path: target/aarch64-unknown-linux-gnu/release
+      - uses: actions/download-artifact@v7
+        with:
+          name: build-x86_64-unknown-linux-musl
+          path: target/x86_64-unknown-linux-musl/release
+      - uses: actions/download-artifact@v7
+        with:
+          name: build-aarch64-unknown-linux-musl
+          path: target/aarch64-unknown-linux-musl/release
 
       - name: Package
         run: |
