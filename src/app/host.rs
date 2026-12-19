@@ -191,12 +191,20 @@ impl Host {
         )?;
 
         if let Some(pair_info) = host_data.pair_info {
-            host.set_identity(
-                ClientIdentifier::from_pem(pair_info.client_certificate),
-                ClientSecret::from_pem(pair_info.client_private_key),
-                ServerIdentifier::from_pem(pair_info.server_certificate),
-            )
-            .await?;
+            let identity = host
+                .set_identity(
+                    ClientIdentifier::from_pem(pair_info.client_certificate),
+                    ClientSecret::from_pem(pair_info.client_private_key),
+                    ServerIdentifier::from_pem(pair_info.server_certificate),
+                )
+                .await;
+            match identity {
+                // Starlight Streams: the identity is set before it asks the pc for its info, so
+                // when only that failed (the pc is off), the pc shows as offline instead of an error
+                Ok(())
+                | Err(MoonlightError::ConnectionFailed | MoonlightError::ConnectionTimeout) => {}
+                Err(err) => return Err(err.into()),
+            }
         }
 
         Ok(f(self, &Arc::new(host)).await)
