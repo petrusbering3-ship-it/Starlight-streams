@@ -39,6 +39,15 @@ const MIC_PORT: u16 = 47901;
 const CLIPBOARD_PORT: u16 = 47902;
 /// Larger text or images are not synced
 const CLIPBOARD_MAX_BYTES: usize = 20_000_000;
+/// The Claude connector: the copy in the user's session takes screenshots, presses keys and clicks
+/// and runs commands as the user here (local only)
+const CONTROL_PORT: u16 = 47903;
+/// Commands longer than this are refused
+const COMMAND_MAX_BYTES: usize = 1_000_000;
+/// The width of the screenshots for the Claude connector (smaller displays stay as they are). The
+/// server converts click positions with it (src/api/mcp.rs)
+#[cfg(windows)]
+const SCREENSHOT_WIDTH: i32 = 1280;
 
 #[cfg(windows)]
 fn default_displays_file() -> PathBuf {
@@ -311,6 +320,62 @@ fn handle(mut stream: TcpStream, token: &str, displays_file: &PathBuf) -> std::i
         };
     }
 
+    // The Claude connector (see src/api/mcp.rs on the server):
+    //   POST /run?timeout=S        runs the command (body) as this agent (SYSTEM), the output
+    //   POST /run-user?timeout=S   runs it as the logged in user, in their session
+    //   GET  /screenshot?index=N   a jpeg of display N (SCREENSHOT_WIDTH wide)
+    //   POST /input                presses keys, types or clicks (json body, see control::input)
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    if matches!(
+        (method, route),
+        ("POST", "/run" | "/run-user" | "/input") | ("GET", "/screenshot")
+    ) {
+        if !authorized {
+            return respond(&mut stream, "401 Unauthorized", "");
+        }
+        if content_length > COMMAND_MAX_BYTES {
+            return respond(&mut stream, "413 Payload Too Large", "");
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body)?;
+        let number = |name: &str| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                .and_then(|value| value.parse::<u64>().ok())
+        };
+        let timeout = Duration::from_secs(number("timeout").unwrap_or(30).clamp(1, 600));
+
+        let answer = match route {
+            "/run" => Ok(run_command(&String::from_utf8_lossy(&body), timeout).into_bytes()),
+            "/run-user" => {
+                let mut request = format!("{}\n", timeout.as_secs()).into_bytes();
+                request.extend_from_slice(&body);
+                ask_control_helper(displays_file, b'R', &request, timeout)
+            }
+            "/screenshot" => {
+                let index = number("index").unwrap_or(1).to_string();
+                ask_control_helper(displays_file, b'P', index.as_bytes(), Duration::ZERO)
+            }
+            _ => ask_control_helper(displays_file, b'I', &body, Duration::ZERO),
+        };
+        return match answer {
+            Ok(answer) => {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    answer.len()
+                )?;
+                stream.write_all(&answer)
+            }
+            Err(_) => respond(
+                &mut stream,
+                "503 Service Unavailable",
+                "nobody is logged in on the pc, or the helper in the user's session isn't running yet",
+            ),
+        };
+    }
+
     match (method, path) {
         ("GET", "/displays" | "/session")
         | ("POST", "/shutdown" | "/auto-shutdown" | "/sleep" | "/lock" | "/update")
@@ -400,6 +465,147 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) -> std::io::Result<
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// Sends a request to the copy in the user's session (the Claude connector) and returns its answer.
+/// `wait` is how long the request itself may take (a command), on top of a few seconds.
+fn ask_control_helper(
+    displays_file: &std::path::Path,
+    command: u8,
+    body: &[u8],
+    wait: Duration,
+) -> std::io::Result<Vec<u8>> {
+    ensure_helper(displays_file);
+    let mut helper = None;
+    for _ in 0..20 {
+        if let Ok(connection) = TcpStream::connect(("127.0.0.1", CONTROL_PORT)) {
+            helper = Some(connection);
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let mut helper = helper.ok_or_else(|| std::io::Error::other("the helper isn't running"))?;
+    helper.set_read_timeout(Some(wait + Duration::from_secs(10)))?;
+    helper.write_all(&[command])?;
+    helper.write_all(body)?;
+    helper.shutdown(std::net::Shutdown::Write)?;
+    let mut answer = Vec::new();
+    helper.read_to_end(&mut answer)?;
+    Ok(answer)
+}
+
+/// Runs a command (PowerShell on Windows, bash elsewhere) and returns what it printed and its exit
+/// code. It is stopped after the timeout.
+fn run_command(command: &str, timeout: Duration) -> String {
+    use std::process::Stdio;
+    use std::sync::mpsc;
+
+    const MAX_OUTPUT: usize = 50_000;
+
+    #[cfg(windows)]
+    let mut process = {
+        use std::os::windows::process::CommandExt;
+        let mut process = Command::new("powershell");
+        process
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+            ])
+            // (UTF-8 output, so letters like æøå arrive right)
+            .arg(format!(
+                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; {command}"
+            ))
+            // CREATE_NO_WINDOW
+            .creation_flags(0x0800_0000);
+        process
+    };
+    #[cfg(not(windows))]
+    let mut process = {
+        let mut process = Command::new("bash");
+        process.args(["-c", command]);
+        process
+    };
+    let child = process
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(err) => return format!("Could not run it: {err}"),
+    };
+
+    // Both outputs are read at the same time, so a full pipe can't block the command
+    let (sender, receiver) = mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            let _ = sender.send((false, bytes));
+        });
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            let _ = sender.send((true, bytes));
+        });
+    }
+
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        // (programs it started may keep the outputs open: don't wait for them long)
+        match receiver.recv_timeout(Duration::from_secs(2)) {
+            Ok((false, bytes)) => stdout = bytes,
+            Ok((true, bytes)) => stderr = bytes,
+            Err(_) => break,
+        }
+    }
+
+    let mut text = String::from_utf8_lossy(&stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr);
+    if !stderr.trim().is_empty() {
+        text.push_str("\n[stderr]\n");
+        text.push_str(&stderr);
+    }
+    if text.len() > MAX_OUTPUT {
+        let mut start = text.len() - MAX_OUTPUT;
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text = format!("[... only the last part]\n{}", &text[start..]);
+    }
+    let end = match status.and_then(|status| status.code()) {
+        Some(code) => format!("[exit code {code}]"),
+        None if status.is_none() => format!(
+            "[stopped: still running after {} seconds]",
+            timeout.as_secs()
+        ),
+        None => "[exit code none]".to_string(),
+    };
+    let text = text.trim_end();
+    if text.is_empty() {
+        end
+    } else {
+        format!("{text}\n{end}")
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -586,6 +792,8 @@ fn write_displays_forever(path: &PathBuf) -> ! {
     thread::spawn(mic::serve);
     #[cfg(windows)]
     thread::spawn(clipboard::serve);
+    #[cfg(windows)]
+    thread::spawn(control::serve);
 
     let activity = activity_file(path);
     let heartbeat = helper_heartbeat_file(path);
@@ -622,7 +830,7 @@ fn write_displays_forever(path: &PathBuf) -> ! {
                 if any_wanted && !wanted {
                     continue;
                 }
-                if let Some(jpeg) = capture_display(display) {
+                if let Some(jpeg) = capture_display(display, THUMBNAIL_WIDTH) {
                     let file = thumbnail_file(path, display.index);
                     let temporary = file.with_extension("tmp");
                     if std::fs::write(&temporary, jpeg).is_ok() {
@@ -823,22 +1031,23 @@ fn is_fresh(path: &std::path::Path, max_age: Duration) -> bool {
         .is_some_and(|age| age < max_age)
 }
 
-/// A small jpeg of what the display shows right now
+/// The width of the screenshots for the display overview
+const THUMBNAIL_WIDTH: i32 = 384;
+
+/// A jpeg of what the display shows right now, at most `max_width` wide
 #[cfg(windows)]
-fn capture_display(display: &Display) -> Option<Vec<u8>> {
+fn capture_display(display: &Display, max_width: i32) -> Option<Vec<u8>> {
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
         DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HALFTONE, ReleaseDC, SRCCOPY,
         SelectObject, SetStretchBltMode, StretchBlt,
     };
 
-    const THUMBNAIL_WIDTH: i32 = 384;
-
     let (width, height) = (display.width as i32, display.height as i32);
     if width <= 0 || height <= 0 {
         return None;
     }
-    let thumbnail_width = THUMBNAIL_WIDTH.min(width);
+    let thumbnail_width = max_width.min(width);
     let thumbnail_height = (height * thumbnail_width / width).max(1);
 
     let mut pixels = vec![0u8; (thumbnail_width * thumbnail_height * 4) as usize];
@@ -916,7 +1125,7 @@ fn capture_display(display: &Display) -> Option<Vec<u8>> {
 }
 
 #[cfg(not(windows))]
-fn capture_display(_display: &Display) -> Option<Vec<u8>> {
+fn capture_display(_display: &Display, _max_width: i32) -> Option<Vec<u8>> {
     None
 }
 
@@ -1425,6 +1634,288 @@ fn app_name(id: &str) -> String {
         .find(|part| !part.is_empty())
         .unwrap_or(id)
         .to_string()
+}
+
+/// The Claude connector, in the user's session: screenshots, pressing keys, typing and clicking,
+/// and commands as the user (see "/screenshot", "/input" and "/run-user" in handle)
+#[cfg(windows)]
+mod control {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        thread,
+        time::Duration,
+    };
+
+    use serde_json::Value;
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+            KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+            MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
+            MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+        },
+        WindowsAndMessaging::SetCursorPos,
+    };
+
+    pub fn serve() {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", super::CONTROL_PORT)) else {
+            return;
+        };
+        for connection in listener.incoming().flatten() {
+            // (a command may run for minutes: the others don't wait for it)
+            thread::spawn(move || handle(connection));
+        }
+    }
+
+    fn handle(mut connection: TcpStream) {
+        let _ = connection.set_read_timeout(Some(Duration::from_secs(3)));
+        let mut request = Vec::new();
+        if Read::by_ref(&mut connection)
+            .take(super::COMMAND_MAX_BYTES as u64 + 16)
+            .read_to_end(&mut request)
+            .is_err()
+        {
+            return;
+        }
+        let answer = match request.split_first() {
+            Some((b'P', index)) => screenshot(index),
+            Some((b'R', request)) => {
+                // "<timeout seconds>\n<command>"
+                let text = String::from_utf8_lossy(request);
+                let text: &str = &text;
+                let (timeout, command) = text.split_once('\n').unwrap_or(("30", text));
+                let timeout = Duration::from_secs(timeout.trim().parse().unwrap_or(30));
+                super::run_command(command, timeout).into_bytes()
+            }
+            Some((b'I', json)) => input(json).into_bytes(),
+            _ => Vec::new(),
+        };
+        let _ = connection.write_all(&answer);
+    }
+
+    /// A jpeg of the display (empty when it can't be taken, e.g. on the lock screen)
+    fn screenshot(index: &[u8]) -> Vec<u8> {
+        let index: u32 = String::from_utf8_lossy(index).trim().parse().unwrap_or(1);
+        super::list_displays()
+            .iter()
+            .find(|display| display.index == index)
+            .and_then(|display| super::capture_display(display, super::SCREENSHOT_WIDTH))
+            .unwrap_or_default()
+    }
+
+    /// {"action": "type", "text": "hello"}
+    /// {"action": "keys", "keys": "ctrl+shift+esc"}
+    /// {"action": "click", "display": 1, "x": 100, "y": 200, "button": "left|right|middle", "double": false}
+    /// {"action": "move", "display": 1, "x": 100, "y": 200}
+    /// {"action": "scroll", "amount": -3} (negative scrolls down; x and y move there first)
+    /// x and y are pixels of the display, from its top left corner
+    fn input(json: &[u8]) -> String {
+        let Ok(request) = serde_json::from_slice::<Value>(json) else {
+            return "error: not json".to_string();
+        };
+        let text = |name: &str| request.get(name).and_then(Value::as_str).unwrap_or("");
+        let number = |name: &str| request.get(name).and_then(Value::as_i64);
+        let action = text("action");
+
+        // Moves the mouse first when a position is given
+        if let (Some(x), Some(y)) = (number("x"), number("y")) {
+            let index = number("display").unwrap_or(1);
+            let displays = super::list_displays();
+            let Some(display) = displays
+                .iter()
+                .find(|display| i64::from(display.index) == index)
+            else {
+                return format!("error: there is no display {index}");
+            };
+            if x < 0 || y < 0 || x >= i64::from(display.width) || y >= i64::from(display.height) {
+                return format!(
+                    "error: {x}, {y} is outside display {index} ({}x{})",
+                    display.width, display.height
+                );
+            }
+            unsafe { SetCursorPos(display.x + x as i32, display.y + y as i32) };
+            thread::sleep(Duration::from_millis(30));
+        } else if action == "move" {
+            return "error: x and y are missing".to_string();
+        }
+
+        match action {
+            "type" => {
+                type_text(text("text"));
+                "typed".to_string()
+            }
+            "keys" => match press_keys(text("keys")) {
+                Ok(()) => "pressed".to_string(),
+                Err(err) => format!("error: {err}"),
+            },
+            "move" => "moved".to_string(),
+            "click" => {
+                let (down, up) = match text("button") {
+                    "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                    "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                    _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+                };
+                let double = request.get("double").and_then(Value::as_bool) == Some(true);
+                for _ in 0..if double { 2 } else { 1 } {
+                    send(&[mouse(down, 0), mouse(up, 0)]);
+                    thread::sleep(Duration::from_millis(60));
+                }
+                "clicked".to_string()
+            }
+            "scroll" => {
+                let amount = number("amount").unwrap_or(-3).clamp(-50, 50);
+                send(&[mouse(MOUSEEVENTF_WHEEL, (amount * 120) as i32)]);
+                "scrolled".to_string()
+            }
+            _ => "error: action must be type, keys, click, move or scroll".to_string(),
+        }
+    }
+
+    fn type_text(text: &str) {
+        let mut inputs = Vec::new();
+        for unit in text.encode_utf16() {
+            match unit {
+                // Enter as a real key: some programs ignore a typed line break
+                0x0A => {
+                    inputs.push(key(0x0D, false, false));
+                    inputs.push(key(0x0D, false, true));
+                }
+                0x0D => {}
+                _ => {
+                    inputs.push(unicode(unit, false));
+                    inputs.push(unicode(unit, true));
+                }
+            }
+        }
+        send(&inputs);
+    }
+
+    /// "ctrl+shift+esc", "alt+f4", "win+d", "enter", ...: all pressed together
+    fn press_keys(combo: &str) -> Result<(), String> {
+        let mut keys = Vec::new();
+        for name in combo.split('+').map(|name| name.trim().to_lowercase()) {
+            keys.push(key_code(&name).ok_or_else(|| format!("unknown key \"{name}\""))?);
+        }
+        let mut inputs: Vec<INPUT> = keys
+            .iter()
+            .map(|&(code, extended)| key(code, extended, false))
+            .collect();
+        inputs.extend(
+            keys.iter()
+                .rev()
+                .map(|&(code, extended)| key(code, extended, true)),
+        );
+        send(&inputs);
+        Ok(())
+    }
+
+    /// The virtual key code, and whether it's an "extended" key
+    fn key_code(name: &str) -> Option<(u16, bool)> {
+        let code = match name {
+            "ctrl" | "control" => 0x11,
+            "shift" => 0x10,
+            "alt" => 0x12,
+            "win" | "windows" | "super" | "meta" => 0x5B,
+            "enter" | "return" => 0x0D,
+            "esc" | "escape" => 0x1B,
+            "tab" => 0x09,
+            "space" => 0x20,
+            "backspace" => 0x08,
+            "delete" | "del" => 0x2E,
+            "insert" => 0x2D,
+            "home" => 0x24,
+            "end" => 0x23,
+            "pageup" => 0x21,
+            "pagedown" => 0x22,
+            "left" => 0x25,
+            "up" => 0x26,
+            "right" => 0x27,
+            "down" => 0x28,
+            "printscreen" => 0x2C,
+            "capslock" => 0x14,
+            _ => {
+                if let Some(number) = name
+                    .strip_prefix('f')
+                    .and_then(|number| number.parse::<u16>().ok())
+                    .filter(|number| (1..=24).contains(number))
+                {
+                    0x6F + number
+                } else if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() {
+                    u16::from(name.as_bytes()[0].to_ascii_uppercase())
+                } else {
+                    return None;
+                }
+            }
+        };
+        let extended = matches!(code, 0x21..=0x28 | 0x2D | 0x2E | 0x5B);
+        Some((code, extended))
+    }
+
+    fn key(code: u16, extended: bool, up: bool) -> INPUT {
+        let mut flags = 0;
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: code,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn unicode(unit: u16, up: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn mouse(flags: u32, data: i32) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: data as _,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn send(inputs: &[INPUT]) {
+        for chunk in inputs.chunks(200) {
+            unsafe {
+                SendInput(
+                    chunk.len() as u32,
+                    chunk.as_ptr(),
+                    size_of::<INPUT>() as i32,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ export type ReportedState = {
     stats: Record<string, StatValue>
     quality: QualityLevel
     autoQuality: boolean
+    codec: string
 }
 
 export class ClaudeReport {

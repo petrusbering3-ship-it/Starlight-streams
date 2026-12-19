@@ -24,8 +24,8 @@ use crate::app::{
     guest::guest_expiry,
     power::{
         HostSessionGuard, PowerCommand, StreamActivityGuard, agent_open_stream, agent_request,
-        agent_request_bytes, agent_request_with_body, send_magic_packet, send_power_command,
-        wait_for_previous_session,
+        agent_request_bytes, agent_request_waiting, agent_request_with_body, send_magic_packet,
+        send_power_command, wait_for_previous_session,
     },
     storage::{StorageHost, StorageHostModify, StorageHostPairInfo},
     user::{AuthenticatedUser, RoleType, UserId},
@@ -605,6 +605,35 @@ impl Host {
             method,
             path,
             body,
+        )
+        .await
+    }
+
+    /// Starlight Streams: a request to the power agent that may take up to `wait` (the Claude
+    /// connector: commands, screenshots, keys and clicks on the pc)
+    pub async fn agent_call(
+        &self,
+        user: &mut AuthenticatedUser,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        wait: Duration,
+    ) -> Result<Vec<u8>, AppError> {
+        self.can_use(user).await?;
+
+        let app = self.app.access()?;
+        let storage = self.storage_host(&app).await?;
+        let config = &app.config.moonlight;
+        let token = config.power_agent_token.as_deref().unwrap_or_default();
+
+        agent_request_waiting(
+            &storage.address,
+            config.power_agent_port,
+            token,
+            method,
+            path,
+            body,
+            wait,
         )
         .await
     }

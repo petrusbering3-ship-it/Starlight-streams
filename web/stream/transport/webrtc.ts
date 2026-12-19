@@ -409,6 +409,13 @@ export class WebRTCTransport implements Transport {
 
                 out.fecPacketsReceived = value?.fecPacketsReceived
 
+                // Starlight Streams: for the Claude connector
+                if (typeof value.jitter == "number") {
+                    out.jitterMs = value.jitter * 1000
+                }
+                out.freezeCount = value?.freezeCount
+                out.decoder = value?.decoderImplementation
+
                 if ("totalDecodeTime" in value && "framesDecoded" in value) {
                     out.decodeTimePerFrameMs = (value.totalDecodeTime - this.lastTotalDecodeTime) / (value.framesDecoded - this.lastFramesDecoded) * 1000.0
 

@@ -160,6 +160,12 @@ pub async fn post_claude_connector(
         };
         let json = serde_json::to_string(&connector).expect("connector to json");
         std::fs::write(CONNECTOR_FILE, json)?;
+        // Only readable by the server's user: the link is the password
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(CONNECTOR_FILE, std::fs::Permissions::from_mode(0o600))?;
+        }
         info!("Claude connector turned on (new link)");
     } else {
         match std::fs::remove_file(CONNECTOR_FILE) {
@@ -364,11 +370,19 @@ async fn handle_message(admin: &mut Admin, message: Value) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             info!("Claude connector: {name}");
-            let (text, is_error) = match call_tool(admin, name, &args).await {
-                Ok(text) => (text, false),
-                Err(text) => (text, true),
+            let answer = if name == "pc_screenshot" {
+                pc_screenshot(admin, &args).await
+            } else {
+                call_tool(admin, name, &args)
+                    .await
+                    .map(|text| vec![json!({ "type": "text", "text": text })])
             };
-            json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+            match answer {
+                Ok(content) => json!({ "content": content, "isError": false }),
+                Err(text) => {
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": true })
+                }
+            }
         }
         _ => return Some(error_answer(id, -32601, "method not found")),
     };
@@ -439,6 +453,52 @@ fn tools() -> Value {
                     "fps": { "type": "integer", "description": "10 to 240" }
                 },
                 "required": ["pc_id"]
+            }
+        },
+        {
+            "name": "pc_screenshot",
+            "description": "A picture of what a display of the gaming pc shows right now (scaled to at most 1280 pixels wide). Use it before pc_input to see where to click.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pc_id": pc_id,
+                    "display": { "type": "integer", "description": "Display number, 1 is the first (default 1)" }
+                },
+                "required": ["pc_id"]
+            }
+        },
+        {
+            "name": "pc_input",
+            "description": "Keyboard and mouse on the gaming pc, in the logged in user's session: type text, press keys (\"ctrl+shift+esc\", \"alt+f4\", \"win+d\", \"enter\"), click, move the mouse or scroll. Positions (x, y) are pixels of the pc_screenshot picture of that display. Games with anti cheat may ignore it, and it can't use the lock screen or admin (UAC) prompts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pc_id": pc_id,
+                    "action": { "type": "string", "enum": ["type", "keys", "click", "move", "scroll"] },
+                    "text": { "type": "string", "description": "For type" },
+                    "keys": { "type": "string", "description": "For keys: names joined with +, pressed together" },
+                    "display": { "type": "integer", "description": "Display number for x and y (default 1)" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                    "double": { "type": "boolean", "description": "Double click" },
+                    "amount": { "type": "integer", "description": "For scroll: steps, negative scrolls down (default -3)" }
+                },
+                "required": ["pc_id", "action"]
+            }
+        },
+        {
+            "name": "pc_command",
+            "description": "Runs a PowerShell command on the gaming pc (through the Starlight power agent) and returns its output. Runs as SYSTEM (full control of the pc), or as the logged in user with as_user (their files, settings and programs; programs it starts show on their screen). Sunshine's log and settings are in C:\\Program Files\\Sunshine\\config.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pc_id": pc_id,
+                    "command": { "type": "string" },
+                    "as_user": { "type": "boolean", "description": "Run as the logged in user instead of SYSTEM" },
+                    "timeout_seconds": { "type": "integer", "description": "Default 30, at most 300" }
+                },
+                "required": ["pc_id", "command"]
             }
         },
         {
@@ -520,6 +580,79 @@ async fn call_tool(admin: &mut Admin, name: &str, args: &Value) -> Result<String
                 .map_err(|err| format!("{err} (is the pc on and somebody logged in?)"))?;
             Ok(String::from_utf8_lossy(&list).to_string())
         }
+        "pc_command" => {
+            let host = user
+                .host(pc_id(args)?)
+                .await
+                .map_err(|err| err.to_string())?;
+            let Some(command) = args.get("command").and_then(Value::as_str) else {
+                return Err("command is missing".to_string());
+            };
+            let as_user = args.get("as_user").and_then(Value::as_bool) == Some(true);
+            let timeout = args
+                .get("timeout_seconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .clamp(1, 300);
+            info!("Claude connector runs on the pc: {command}");
+            let path = format!(
+                "/{}?timeout={timeout}",
+                if as_user { "run-user" } else { "run" }
+            );
+            let output = host
+                .agent_call(
+                    user,
+                    "POST",
+                    &path,
+                    command.as_bytes(),
+                    Duration::from_secs(timeout + 15),
+                )
+                .await
+                .map_err(agent_error)?;
+            Ok(String::from_utf8_lossy(&output).into_owned())
+        }
+        "pc_input" => {
+            let host = user
+                .host(pc_id(args)?)
+                .await
+                .map_err(|err| err.to_string())?;
+            let mut request = args.clone();
+            if let Some(object) = request.as_object_mut() {
+                object.remove("pc_id");
+                // Picture pixels to display pixels
+                let display = args.get("display").and_then(Value::as_u64).unwrap_or(1);
+                let displays = host.displays(user).await.unwrap_or_default();
+                if let Some(display) = displays.iter().find(|d| u64::from(d.index) == display) {
+                    let (width, _) = screenshot_size(display.width, display.height);
+                    let scale = f64::from(display.width) / f64::from(width);
+                    for name in ["x", "y"] {
+                        if let Some(value) = args.get(name).and_then(Value::as_f64) {
+                            object.insert(name.to_string(), json!((value * scale).round() as i64));
+                        }
+                    }
+                }
+            }
+            let answer = host
+                .agent_call(
+                    user,
+                    "POST",
+                    "/input",
+                    request.to_string().as_bytes(),
+                    Duration::from_secs(15),
+                )
+                .await
+                .map_err(agent_error)?;
+            let answer = String::from_utf8_lossy(&answer).into_owned();
+            if answer.starts_with("error") || answer.is_empty() {
+                Err(if answer.is_empty() {
+                    "the pc didn't answer".to_string()
+                } else {
+                    answer
+                })
+            } else {
+                Ok(answer)
+            }
+        }
         "stream_stats" => Ok(stream_stats()),
         "stream_set_quality" => stream_set_quality(args),
         "run_command" => {
@@ -536,6 +669,65 @@ async fn call_tool(admin: &mut Admin, name: &str, args: &Value) -> Result<String
         }
         _ => Err(format!("unknown tool {name}")),
     }
+}
+
+/// The size of the pc's screenshots (SCREENSHOT_WIDTH in starlight-power-agent.rs)
+fn screenshot_size(width: u32, height: u32) -> (u32, u32) {
+    let shot_width = width.clamp(1, 1280);
+    (shot_width, (height * shot_width / width.max(1)).max(1))
+}
+
+/// A failed request to the power agent on the pc, for Claude
+fn agent_error(err: AppError) -> String {
+    match err {
+        AppError::Forbidden => "the pc's power agent refused it: nobody may be logged in, or the agent is an older version (it updates itself every few minutes)".to_string(),
+        err => format!("can't reach the pc's power agent (is the pc on?): {err}"),
+    }
+}
+
+async fn pc_screenshot(admin: &mut Admin, args: &Value) -> Result<Vec<Value>, String> {
+    use base64::Engine;
+
+    let user: &mut AuthenticatedUser = admin;
+    let host = user
+        .host(pc_id(args)?)
+        .await
+        .map_err(|err| err.to_string())?;
+    let display = args.get("display").and_then(Value::as_u64).unwrap_or(1);
+    let jpeg = host
+        .agent_call(
+            user,
+            "GET",
+            &format!("/screenshot?index={display}"),
+            &[],
+            Duration::from_secs(15),
+        )
+        .await
+        .map_err(agent_error)?;
+    if jpeg.is_empty() {
+        return Err(format!(
+            "couldn't take a screenshot of display {display} (the pc may be locked, or there is no such display)"
+        ));
+    }
+
+    let displays = host.displays(user).await.unwrap_or_default();
+    let mut text = format!("Display {display} of {}.", displays.len());
+    if let Some(found) = displays.iter().find(|d| u64::from(d.index) == display) {
+        let (width, height) = screenshot_size(found.width, found.height);
+        text.push_str(&format!(
+            " The display is {}x{} pixels, this picture {width}x{height}: give pc_input positions in the picture's pixels (with display {display}).",
+            found.width, found.height
+        ));
+    }
+
+    Ok(vec![
+        json!({
+            "type": "image",
+            "data": base64::engine::general_purpose::STANDARD.encode(&jpeg),
+            "mimeType": "image/jpeg"
+        }),
+        json!({ "type": "text", "text": text }),
+    ])
 }
 
 fn pc_id(args: &Value) -> Result<HostId, String> {
@@ -603,7 +795,12 @@ async fn run_command(command: &str, timeout_seconds: u64) -> String {
         Some(code) => code.to_string(),
         None => "none (stopped by a signal)".to_string(),
     };
-    format!("{}\n[exit code {code}]", text.trim_end())
+    let text = text.trim_end();
+    if text.is_empty() {
+        format!("[exit code {code}]")
+    } else {
+        format!("{text}\n[exit code {code}]")
+    }
 }
 
 #[cfg(test)]

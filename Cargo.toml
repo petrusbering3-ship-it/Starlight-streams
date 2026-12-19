@@ -64,6 +64,7 @@ pbkdf2 = { version = "0.13.0", features = ["sha2"] }
 # Other
 uuid = { version = "1.24.0" }
 hex = { version = "0.4.3" }
+base64 = "0.22.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -80,6 +81,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_HiDpi",
     "Win32_System_DataExchange",
     "Win32_System_Environment",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # Screenshots of the displays for the display overview in the stream
 jpeg-encoder = "0.7.1"

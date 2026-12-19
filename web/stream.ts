@@ -274,7 +274,7 @@ class ViewerApp implements Component {
                 return null
             }
             const stats = await this.stream.getTransportStats()
-            return stats ? { stats, quality: this.currentQuality(), autoQuality: !!this.streamSettings.autoQuality } : null
+            return stats ? { stats, quality: this.currentQuality(), autoQuality: !!this.streamSettings.autoQuality, codec: this.streamSettings.videoCodec } : null
         }, change => this.applyClaudeQuality(change))
         this.displayOverview = new DisplayOverview(api, hostId, () => this.getCurrentDisplay(), (display, name) => {
             // The overview has its own zoom animation

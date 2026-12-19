@@ -239,8 +239,8 @@ export const ptBR: Translations = {
     },
     admin: {
         claudeConnector: "Claude connector",
-        claudeHelp: "Lets Claude (claude.ai) see the logs and how your streams are going, control the pcs, change the stream quality and run commands on this server. Add the link in claude.ai: Settings, Connectors, Add custom connector.",
-        claudeWarning: "Keep the link secret: anybody with it can do everything on this server. Make a new link or turn it off any time, the old link stops working at once.",
+        claudeHelp: "Lets Claude (claude.ai) see the logs and how your streams are going, change the stream quality, run commands on this server and control the pcs (screen, keyboard, mouse and commands). Add the link in claude.ai: Settings, Connectors, Add custom connector.",
+        claudeWarning: "Keep the link secret: anybody with it can do everything on this server and the pcs. Make a new link or turn it off any time, the old link stops working at once.",
         claudeOn: "On",
         claudeOff: "Off",
         claudeTurnOn: "Turn on",
