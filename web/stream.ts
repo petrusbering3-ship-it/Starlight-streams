@@ -25,6 +25,7 @@ import { SecondScreen } from "./stream/second_screen"
 import { MicSender } from "./stream/mic_sender"
 import { ClipboardSync } from "./stream/clipboard_sync"
 import { askNotificationPermission, notifyAway, PcNotifications } from "./stream/pc_notifications"
+import { ClaudeReport } from "./stream/claude_report"
 import { LaunchReveal } from "./component/launch_transition"
 import { VideoEnhancer } from "./stream/video/enhancer"
 import { QualityLevel, QualityMonitor, stepDown, stepUp } from "./stream/quality_monitor"
@@ -268,6 +269,13 @@ class ViewerApp implements Component {
         this.micSender = new MicSender(api, hostId)
         this.clipboardSync = new ClipboardSync(api, hostId)
         this.pcNotifications = new PcNotifications(api, hostId)
+        this.claudeReport = new ClaudeReport(api, hostId, async () => {
+            if (!this.everConnected || this.restartingStream) {
+                return null
+            }
+            const stats = await this.stream.getTransportStats()
+            return stats ? { stats, quality: this.currentQuality(), autoQuality: !!this.streamSettings.autoQuality } : null
+        }, change => this.applyClaudeQuality(change))
         this.displayOverview = new DisplayOverview(api, hostId, () => this.getCurrentDisplay(), (display, name) => {
             // The overview has its own zoom animation
             this.switchDisplay(display, false)
@@ -530,6 +538,16 @@ class ViewerApp implements Component {
         }
     }
 
+    /// Claude (the Claude connector) asked for another quality: it's also the new highest one for
+    /// auto quality
+    private applyClaudeQuality(change: Partial<QualityLevel>) {
+        const current = this.currentQuality()
+        const level = { ...current, ...change }
+        this.qualityCeiling = level
+        const lower = level.bitrate < current.bitrate || level.fps < current.fps
+        this.restartStreamWithQuality(level, lower ? "down" : "up")
+    }
+
     /// Replaces the stream with one of another quality. The game keeps running on the pc, and
     /// fullscreen and the captured mouse stay, because the page isn't reloaded. The last picture
     /// stays on screen until the new stream shows its first one.
@@ -656,6 +674,7 @@ class ViewerApp implements Component {
             }
             this.updateMicIndicator()
             this.secondScreen.mount(document.body)
+            this.claudeReport.start()
 
             // Connected (again): the frozen picture goes once the new one is there
             this.everConnected = true
@@ -923,6 +942,8 @@ class ViewerApp implements Component {
     /// Copy and paste between this device and the pc
     private clipboardSync: ClipboardSync
     private pcNotifications: PcNotifications
+    /// How the stream is going, for the Claude connector (it can change the quality)
+    private claudeReport: ClaudeReport
     /// Another display as a small window in a corner
     private secondScreen: SecondScreen
 

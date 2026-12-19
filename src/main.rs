@@ -177,12 +177,18 @@ fn init_log(config: &Config) -> Option<non_blocking::WorkerGuard> {
         (None, None)
     };
 
+    // Starlight Streams: the newest lines for the Claude connector (api/mcp.rs)
+    let buffer_layer = fmt::layer()
+        .with_writer(api::mcp::LogBuffer)
+        .with_ansi(false);
+
     let venator = config.log.dev_venator.then(Venator::default);
 
     Registry::default()
         .with(venator)
         .with(env_filter.clone())
         .with(file_layer)
+        .with(buffer_layer)
         .with(stdout_layer)
         .init();
 

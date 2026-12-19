@@ -1,6 +1,6 @@
 import "./polyfill/index"
 import "./styles/index"
-import { Api, apiGetRole, apiGetUser, apiLogout, apiPostRole, apiPostUser, FetchError, getApi } from "./api"
+import { Api, apiGetRole, apiGetUser, apiLogout, apiPostRole, apiPostUser, FetchError, fetchApi, getApi } from "./api"
 import { Component, ComponentEvent } from "./component/index"
 import { showNotification } from "./component/notification"
 import { setTouchContextMenuEnabled } from "./polyfill/ios_right_click"
@@ -144,7 +144,7 @@ class AdminApp implements Component {
             tabs.appendChild(tab)
         }
 
-        this.root.append(statusBar, header, tabs, this.content)
+        this.root.append(statusBar, header, tabs, claudeConnectorBox(api), this.content)
     }
 
     /// The ping in the status bar
@@ -477,4 +477,59 @@ class RolePanel implements Component {
     unmount(parent: HTMLElement): void {
         parent.removeChild(this.rootDiv)
     }
+}
+
+/// Starlight Streams: the Claude connector (src/api/mcp.rs), an on/off switch and its secret link
+function claudeConnectorBox(api: Api): HTMLElement {
+    type ConnectorInfo = { enabled: boolean, path: string | null }
+
+    const box = el("details", "sl-claude-connector")
+    const status = el("span", "sl-muted")
+    const summary = el("summary", "sl-label", `${I.admin.claudeConnector} · `)
+    summary.appendChild(status)
+
+    const link = el("input", "sl-input")
+    link.readOnly = true
+    link.addEventListener("focus", () => link.select())
+    const toggle = button("sl-btn sl-btn-ink", "")
+    const copy = button("sl-btn", I.admin.claudeCopy)
+    const newLink = button("sl-btn", I.admin.claudeNewLink)
+    const buttons = el("div", "sl-claude-buttons")
+    buttons.append(toggle, copy, newLink)
+    box.append(summary, el("p", "sl-muted", I.admin.claudeHelp), link, buttons, el("p", "sl-muted", I.admin.claudeWarning))
+
+    let enabled = false
+    const show = (info: ConnectorInfo) => {
+        enabled = info.enabled
+        status.textContent = enabled ? I.admin.claudeOn : I.admin.claudeOff
+        toggle.textContent = enabled ? I.admin.claudeTurnOff : I.admin.claudeTurnOn
+        link.value = info.path ? window.location.origin + info.path : ""
+        link.hidden = !enabled
+        copy.hidden = !enabled
+        newLink.hidden = !enabled
+    }
+    const send = async (on: boolean) => {
+        try {
+            show(await fetchApi(api, "/admin/claude-connector", "POST", { json: { enabled: on } }) as ConnectorInfo)
+        } catch {
+            showNotification(I.home.unreachableBar, "error")
+        }
+    }
+
+    toggle.addEventListener("click", () => send(!enabled))
+    newLink.addEventListener("click", () => send(true))
+    copy.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(link.value)
+            showNotification(I.admin.claudeCopied, "info")
+        } catch {
+            link.focus()
+        }
+    })
+
+    fetchApi(api, "/admin/claude-connector", "GET")
+        .then(info => show(info as ConnectorInfo))
+        .catch(() => box.remove())
+
+    return box
 }

@@ -408,6 +408,15 @@ impl App {
             cache_storage: Some(user.into()),
         })
     }
+    /// Starlight Streams: acts as this user (the Claude connector, see api/mcp.rs)
+    pub async fn authenticated_user_by_id(
+        &self,
+        user_id: UserId,
+    ) -> Result<AuthenticatedUser, AppError> {
+        Ok(AuthenticatedUser {
+            inner: self.user_by_id(user_id).await?,
+        })
+    }
     pub async fn user_by_name(&self, name: &str) -> Result<User, AppError> {
         let (user_id, user) = self.inner.storage.get_user_by_name(name).await?;
 

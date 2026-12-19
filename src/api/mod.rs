@@ -37,6 +37,7 @@ pub(super) mod bindings_ext;
 pub mod app;
 pub mod auth;
 pub mod host;
+pub mod mcp;
 pub mod role;
 pub mod settings;
 pub mod starlight;
@@ -88,6 +89,14 @@ pub fn api_service() -> impl HttpServiceFactory {
             post_host_clipboard_image,
             // -- Starlight Streams: the pc's notifications
             get_host_notifications,
+        ])
+        .service(services![
+            // -- Starlight Streams: the Claude connector (MCP server)
+            mcp::get_claude_connector,
+            mcp::post_claude_connector,
+            mcp::mcp_get,
+            mcp::mcp_post,
+            mcp::post_stream_report,
         ])
         .service(services![
             // -- Apps

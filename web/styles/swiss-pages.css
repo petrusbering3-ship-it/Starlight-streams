@@ -283,6 +283,12 @@ body.sl.stream{background:#000;overflow:hidden}
 }
 .sl-admin-tabs{margin:0 40px}
 @media (max-width:820px){.sl-admin-tabs{margin:0 16px}}
+.sl-claude-connector{margin:12px 40px 0;max-width:720px}
+.sl-claude-connector summary{cursor:pointer}
+.sl-claude-connector p{margin:8px 0}
+.sl-claude-connector .sl-input{width:100%;box-sizing:border-box;font-family:monospace}
+.sl-claude-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+@media (max-width:820px){.sl-claude-connector{margin:12px 16px 0}}
 .sl-field:has(.sl-field-enable) input[type=range]{grid-column:1/-1}
 .sl-admin-perms>.sl-admin-hint{grid-column:1/-1;margin:-4px 0 10px}
 .sl-admin-perms>.sl-field:not(.sl-field--check){margin:6px 0}
