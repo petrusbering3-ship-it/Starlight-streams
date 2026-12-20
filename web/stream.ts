@@ -568,7 +568,8 @@ class ViewerApp implements Component {
         if (this.reconnectTimer != null || this.restartingStream) {
             return
         }
-        const delays = [1000, 2000, 3000, 5000, 8000]
+        // (about 40 seconds in all: long enough for the server to restart, e.g. after an update)
+        const delays = [1000, 2000, 3000, 5000, 8000, 10000, 10000]
         if (this.reconnectAttempts >= delays.length) {
             this.reconnectAttempts = 0
             this.freeze?.remove()

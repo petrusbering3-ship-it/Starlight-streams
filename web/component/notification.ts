@@ -70,6 +70,12 @@ function handleError(event: ErrorEvent) {
     showNotification(`${event.error}`, "error", event)
 }
 function handleRejection(event: PromiseRejectionEvent) {
+    // Starlight Streams: a lost connection (a plain browser event, e.g. from a web socket) has no
+    // text to show ("[object Event]"), the stream shows that it reconnects
+    if (event.reason instanceof Event) {
+        console.warn("connection error", event.reason)
+        return
+    }
     showNotification(`${event.reason}`, "error", event)
 }
 
