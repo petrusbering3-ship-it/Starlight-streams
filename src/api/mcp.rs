@@ -275,13 +275,15 @@ fn stream_set_quality(args: &Value) -> Result<String, String> {
     }
 
     let mut streams = STREAMS.lock().unwrap_or_else(|err| err.into_inner());
-    match streams.get_mut(&pc_id) {
-        Some(stream) if stream.active() => {
-            stream.set_quality = Some(Value::Object(change));
-            Ok("Sent. The browser picks it up within about 5 seconds and restarts the stream with it (the picture freezes for a moment, the game keeps running). It is also the new highest quality for auto quality.".to_string())
-        }
-        _ => Err(format!("nobody is streaming pc {pc_id} right now")),
+    // (kept until the next report: right away during a stream, else when the next stream starts)
+    let stream = streams.entry(pc_id).or_default();
+    stream.set_quality = Some(Value::Object(change));
+    Ok(if stream.active() {
+        "Sent. The browser picks it up within about 5 seconds and restarts the stream with it (the picture freezes for a moment, the game keeps running). The browser also saves it as its normal quality for the next streams, and it is the new highest quality for auto quality."
+    } else {
+        "Nobody is streaming this pc right now: the browser picks it up a few seconds after the next stream starts (the stream restarts once with it) and saves it as its normal quality for the streams after that."
     }
+    .to_string())
 }
 
 // -- The MCP server (Streamable HTTP with plain json answers)
@@ -443,7 +445,7 @@ fn tools() -> Value {
         },
         {
             "name": "stream_set_quality",
-            "description": "Changes the quality of a running stream (for example a lower bitrate or resolution when the ping is high or packets get lost). The stream restarts with it in a few seconds, the game keeps running.",
+            "description": "Changes the stream quality (for example a lower bitrate or resolution when the ping is high or packets get lost, or higher when the connection is good). A running stream restarts with it in a few seconds (the game keeps running); without a stream it's used when the next one starts. The browser saves it as its normal quality, so later streams start with it too.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

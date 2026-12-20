@@ -539,11 +539,13 @@ class ViewerApp implements Component {
     }
 
     /// Claude (the Claude connector) asked for another quality: it's also the new highest one for
-    /// auto quality
+    /// auto quality, and the quality of the next streams
     private applyClaudeQuality(change: Partial<QualityLevel>) {
         const current = this.currentQuality()
         const level = { ...current, ...change }
         this.qualityCeiling = level
+        // Also the quality of the next streams (saved like a change in the settings)
+        setLocalStreamSettings({ ...getLocalStreamSettings(this.bootstrapDefaults), ...level })
         const lower = level.bitrate < current.bitrate || level.fps < current.fps
         this.restartStreamWithQuality(level, lower ? "down" : "up")
     }
